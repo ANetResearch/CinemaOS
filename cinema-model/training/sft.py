@@ -171,7 +171,7 @@ def main():
 
     tok = AutoTokenizer.from_pretrained(cfg["base_model"])
     pad_id = tok.pad_token_id if tok.pad_token_id is not None else tok.convert_tokens_to_ids("<|endoftext|>")
-    train, evals, dropped = load_samples(cfg["data"], tok, int(cfg.get("max_len", 8192)), rank)
+    train, evals, dropped = load_samples(cfg["data"], tok, int(cfg.get("max_len", 20480)), rank)
     if not train:
         log("no training samples")
         sys.exit(2)
@@ -213,7 +213,7 @@ def main():
     lr = float(cfg.get("lr", 1e-4))
     opt = torch.optim.AdamW(params, lr=lr, betas=(0.9, 0.999), weight_decay=0.0, fused=True)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: (s + 1) / warm if s < warm else 0.5 * (1 + math.cos(math.pi * min(1.0, (s - warm) / max(1, total_steps - warm)))) * 0.9 + 0.1)
-    budget = int(cfg.get("micro_tokens", 16384))
+    budget = int(cfg.get("micro_tokens", 24576))
     eval_every = int(cfg.get("eval_every", 100))
     eval_items = evals[: int(cfg.get("eval_samples", 160))]
 

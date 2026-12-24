@@ -140,6 +140,9 @@ pub struct TrainParams {
     pub max_len: usize,
     #[serde(default = "d_batch")]
     pub global_batch: usize,
+    /// Padded tokens per micro-batch (one sample longer than this forms its own micro-batch).
+    #[serde(default = "d_micro")]
+    pub micro_tokens: usize,
     #[serde(default = "d_warmup")]
     pub warmup_ratio: f64,
     #[serde(default = "d_eval_every")]
@@ -154,7 +157,8 @@ fn d_lr() -> f64 { 1e-4 }
 fn d_r() -> u32 { 64 }
 fn d_alpha() -> u32 { 128 }
 fn d_dropout() -> f64 { 0.05 }
-fn d_maxlen() -> usize { 8192 }
+fn d_maxlen() -> usize { 20480 }
+fn d_micro() -> usize { 24576 }
 fn d_batch() -> usize { 32 }
 fn d_warmup() -> f64 { 0.03 }
 fn d_eval_every() -> usize { 100 }
@@ -201,7 +205,7 @@ pub fn start_train(ctx: Arc<Ctx>, p: TrainParams) -> Result<String> {
         "data": ds.join("samples.jsonl"),
         "out_dir": out,
         "epochs": p.epochs, "lr": p.lr, "lora_r": p.lora_r, "lora_alpha": p.lora_alpha, "lora_dropout": p.lora_dropout,
-        "max_len": p.max_len, "global_batch": p.global_batch, "warmup_ratio": p.warmup_ratio, "eval_every": p.eval_every, "seed": p.seed,
+        "max_len": p.max_len, "micro_tokens": p.micro_tokens, "global_batch": p.global_batch, "warmup_ratio": p.warmup_ratio, "eval_every": p.eval_every, "seed": p.seed,
     });
     std::fs::write(out.join("train.json"), serde_json::to_vec_pretty(&cfg)?)?;
     ctx.try_db(|c| db::insert_job(c, &job_id, "train", &p.name, &serde_json::to_value(&p)?, &out.display().to_string()))?;

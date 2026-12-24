@@ -180,7 +180,7 @@ pages.dataset = async (id, args) => {
 pages.runs = async () => {
   const [r, d] = await Promise.all([api("/runs"), api("/datasets")]);
   const ready = d.datasets.filter((x) => x.status === "ready" || x.status === "partial");
-  const def = { name: "cinema9b-v0.1", dataset_id: ready[0]?.id || "", gpus: 4, min_gpus: 1, epochs: 2, lr: 1e-4, lora_r: 64, lora_alpha: 128, lora_dropout: 0.05, max_len: 8192, global_batch: 32, warmup_ratio: 0.03, eval_every: 100, seed: 42 };
+  const def = { name: "cinema9b-v0.1", dataset_id: ready[0]?.id || "", gpus: 4, min_gpus: 1, epochs: 2, lr: 1e-4, lora_r: 64, lora_alpha: 128, lora_dropout: 0.05, max_len: 20480, micro_tokens: 24576, global_batch: 32, warmup_ratio: 0.03, eval_every: 100, seed: 42 };
   view().innerHTML = `<h1>训练</h1><p class="sub">基座 Qwen3.5-9B，冻结视觉编码器，对语言模型线性层做 LoRA 监督微调；只对助手回复计算损失。</p>
   ${jobsTable(r.runs)}
   <h2>新建训练</h2><div class="card"><textarea id="params">${esc(JSON.stringify(def, null, 2))}</textarea><div class="row" style="margin-top:10px"><button id="go">开始训练</button><span id="msg" class="muted"></span></div></div>`;
