@@ -79,12 +79,16 @@ def main():
             model = PeftModel.from_pretrained(base, m["adapter"]).eval()
         todo = [p for p in order if (m["name"], p["id"]) not in done_ids]
         log(f"rank {rank}: model {m['name']}: {len(todo)} prompts")
+        lens = {p["id"]: len(tok(texts[p["id"]], add_special_tokens=False)["input_ids"]) for p in todo}
         i = 0
         while i < len(todo) and not STOP["flag"]:
-            L = len(tok(texts[todo[i]["id"]], add_special_tokens=False)["input_ids"])
-            bs = max(1, min(32, budget // (L + max_new)))
-            batch = todo[i:i + bs]
-            i += bs
+            # Padded batch cost = size x (longest prompt + max_new).
+            j, mx = i + 1, lens[todo[i]["id"]]
+            while j < len(todo) and j - i < 32 and (j - i + 1) * (max(mx, lens[todo[j]["id"]]) + max_new) <= budget:
+                mx = max(mx, lens[todo[j]["id"]])
+                j += 1
+            batch = todo[i:j]
+            i = j
             enc = tok([texts[p["id"]] for p in batch], return_tensors="pt", padding=True, add_special_tokens=False).to(device)
             t0 = time.time()
             with torch.no_grad():
