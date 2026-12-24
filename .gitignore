@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+docs/_build/
+.pytest_cache/
+.mypy_cache/
+# Local deployment notes and credentials never enter the repository.
+deploy/local/
+*.local.yaml
+.env
