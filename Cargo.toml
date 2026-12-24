@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["cinema-ir", "cinema-forge"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+repository = "https://github.com/ANetResearch/CinemaOS"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16

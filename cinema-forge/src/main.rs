@@ -1,0 +1,136 @@
+//! cinema-forge: the Cinema-9B training console.
+
+mod builder;
+mod config;
+mod db;
+mod gpu;
+mod jobs;
+mod registry_build;
+mod state;
+mod teacher;
+mod web;
+
+use anyhow::{anyhow, Result};
+use clap::{Parser, Subcommand};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+
+#[derive(Parser)]
+#[command(name = "cinema-forge", version, about = "Cinema-9B training console")]
+struct Cli {
+    #[arg(long, default_value = "forge.toml")]
+    config: PathBuf,
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the web console and API (default).
+    Serve,
+    /// Scan the local model library for base models and write registry-src/models.tsv.
+    Scan,
+    /// Build the registry from the source snapshots and print statistics.
+    Registry,
+    /// Print the spec plan of a dataset build without calling the teacher.
+    Plan {
+        #[arg(long)]
+        params: Option<PathBuf>,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
+    let cli = Cli::parse();
+    let cfg = config::Config::load(&cli.config)?;
+    for d in ["datasets", "runs", "evals", "registry-src", "private"] {
+        std::fs::create_dir_all(cfg.dir(d))?;
+    }
+    match cli.cmd.unwrap_or(Cmd::Serve) {
+        Cmd::Scan => {
+            let n = scan_models(&cfg)?;
+            println!("{n} base model files written to registry-src/models.tsv");
+            Ok(())
+        }
+        Cmd::Registry => {
+            let (reg, stats) = registry_build::build(&cfg.data_dir, &cfg.repo_dir)?;
+            std::fs::write(cfg.data_dir.join("registry.json"), serde_json::to_vec(&reg)?)?;
+            println!("{}", serde_json::to_string_pretty(&stats)?);
+            Ok(())
+        }
+        Cmd::Plan { params } => {
+            let reg = state::load_registry(&cfg)?;
+            let p: builder::BuildParams = match params {
+                Some(p) => serde_json::from_str(&std::fs::read_to_string(p)?)?,
+                None => builder::BuildParams { name: "plan".into(), quotas: builder::default_quotas(), effort: "high".into(), eval_percent: 5, seed: 20261224, max_tokens: 24000 },
+            };
+            let specs = builder::plan_specs(&p, &std::fs::read_to_string(cfg.repo_dir.join("cinema-datasets/seeds.yaml"))?, &reg)?;
+            let eval = specs.iter().filter(|s| s.split == "eval").count();
+            println!("{} specs ({} eval)", specs.len(), eval);
+            for s in specs.iter().take(5) {
+                println!("{}", serde_json::to_string(s)?);
+            }
+            Ok(())
+        }
+        Cmd::Serve => serve(cfg).await,
+    }
+}
+
+async fn serve(cfg: config::Config) -> Result<()> {
+    let secrets = cfg.secrets()?;
+    let access_key = secrets.get("FORGE_ACCESS_KEY").cloned().ok_or_else(|| anyhow!("FORGE_ACCESS_KEY missing in secrets file"))?;
+    if access_key.len() < 16 {
+        return Err(anyhow!("FORGE_ACCESS_KEY must have at least 16 characters"));
+    }
+    let session_token = hex::encode(Sha256::digest(format!("cinema-forge-session:{access_key}").as_bytes()));
+    let teacher = match secrets.get("TEACHER_API_KEY") {
+        Some(k) if !k.is_empty() => Some(teacher::Teacher::new(cfg.teacher.clone(), k.clone())?),
+        _ => None,
+    };
+    let conn = db::open(&cfg.data_dir.join("forge.sqlite"))?;
+    let reg = state::load_registry(&cfg)?;
+    let listen = cfg.listen.clone();
+    let ctx = Arc::new(state::Ctx {
+        cfg,
+        db: Mutex::new(conn),
+        registry: RwLock::new(Arc::new(reg)),
+        teacher,
+        access_key,
+        session_token,
+        cancels: Mutex::new(Default::default()),
+    });
+    jobs::recover(ctx.clone());
+    let app = web::router(ctx);
+    let lis = tokio::net::TcpListener::bind(&listen).await?;
+    tracing::info!("cinema-forge listening on {listen}");
+    axum::serve(lis, app).await?;
+    Ok(())
+}
+
+/// Base-model files (weights only) under the library's model folders.
+fn scan_models(cfg: &config::Config) -> Result<usize> {
+    let mut rows = vec![];
+    for sub in ["diffusion_models", "unet", "checkpoints", "SEEDVR2"] {
+        let root = cfg.model_library.join(sub);
+        let mut stack = vec![root.clone()];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                let Ok(md) = std::fs::metadata(&p) else { continue };
+                if md.is_dir() {
+                    stack.push(p);
+                } else if matches!(p.extension().and_then(|x| x.to_str()), Some("safetensors" | "gguf" | "sft" | "ckpt")) {
+                    if let Ok(rel) = p.strip_prefix(&cfg.model_library) {
+                        rows.push(format!("{}\t{}", md.len(), rel.display()));
+                    }
+                }
+            }
+        }
+    }
+    rows.sort();
+    std::fs::write(cfg.dir("registry-src").join("models.tsv"), rows.join("\n") + "\n")?;
+    Ok(rows.len())
+}

@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cinema Forge 登录</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="login">
+<form method="post" action="/login" class="card login-card">
+  <h1>Cinema Forge</h1>
+  <p class="muted">Cinema-9B 训练控制台。请输入访问密钥。</p>
+  {{ERROR}}
+  <label>访问密钥<input type="password" name="key" autocomplete="current-password" autofocus required></label>
+  <button type="submit">登录</button>
+</form>
+</body>
+</html>

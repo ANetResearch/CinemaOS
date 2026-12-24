@@ -1,0 +1,58 @@
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GpuPolicy {
+    /// GPU indices this service may ever use (shared hosts: never the reserved cards).
+    pub allowed: Vec<u32>,
+    /// A card is eligible only with at least this much free memory.
+    pub min_free_gib: f64,
+    /// A card is eligible only below this utilization (percent).
+    pub max_util: u32,
+    /// Memory left untouched for other tenants on a shared card.
+    pub headroom_gib: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TeacherCfg {
+    pub base_url: String,
+    pub model: String,
+    pub concurrency: usize,
+    pub timeout_sec: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Config {
+    pub listen: String,
+    pub data_dir: PathBuf,
+    pub secrets_file: PathBuf,
+    pub repo_dir: PathBuf,
+    pub python: PathBuf,
+    pub base_model: PathBuf,
+    /// Root of the local model library scanned for the registry (read-only).
+    pub model_library: PathBuf,
+    pub gpu: GpuPolicy,
+    pub teacher: TeacherCfg,
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self> {
+        let s = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        Ok(toml::from_str(&s)?)
+    }
+
+    pub fn secrets(&self) -> Result<HashMap<String, String>> {
+        let s = std::fs::read_to_string(&self.secrets_file).with_context(|| format!("read {}", self.secrets_file.display()))?;
+        Ok(s.lines()
+            .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+            .collect())
+    }
+
+    pub fn dir(&self, sub: &str) -> PathBuf {
+        self.data_dir.join(sub)
+    }
+}

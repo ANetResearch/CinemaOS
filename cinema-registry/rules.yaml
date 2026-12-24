@@ -1,0 +1,92 @@
+# Classification rules for a local model library (ComfyUI layout).
+#
+# `families` rules are tried in order on the path relative to the library
+# root; the first match assigns family, variant and modes. `functions` rules
+# are all applied to LoRA names and add function classes. `exclude` rules
+# keep an entry in the registry with status `excluded` so that it never
+# enters the action space (content not suitable for production, or no
+# usable licence). Patterns are case-insensitive regular expressions.
+
+exclude:
+  - 'nsfw'
+  - 'porn'
+  - 'uncensor'
+  - 'unlocked'
+  - 'eros'
+  - '\bnsw|\dnsw|zit-nsw|-nsw_'
+  - 'mysticxxx'
+  - 'body_version'
+  - '胸|臀'
+  - 'rapid-aio'
+  - 'oppai|nipple|twerk|slop|nude|naked|sexy|hentai|lewd|erotic|boob|breast|fetish|lingerie|bikini|onlyfans|bdsm|r18|18\+'
+
+families:
+  # --- base models (diffusion_models, unet, checkpoints) ---
+  # Community fine-tunes and merges: same family, licence to be checked per file.
+  - {match: '^diffusion_models/(zit-|z-image-turbo-art)', type: model, family: z-image, modes: [t2i], variant: community-turbo, license: check}
+  - {match: '^diffusion_models/zib-', type: model, family: z-image, modes: [t2i], variant: community-base, license: check}
+  - {match: '^diffusion_models/krea2-', type: model, family: krea-2, modes: [t2i, edit], variant: community, license: check}
+  - {match: '^diffusion_models/krea2/krea2-', type: model, family: krea-2, modes: [t2i, edit], variant: community, license: check}
+  - {match: '^diffusion_models/(f2k-|flux2-klein-9b-true)', type: model, family: flux2-klein, modes: [t2i, edit], variant: community, license: check}
+  - {match: '^diffusion_models/qwen21-', type: model, family: qwen-image, modes: [t2i, edit], variant: community, license: check}
+  - {match: '^checkpoints/il-', type: model, family: sdxl, modes: [t2i, i2i], variant: community, license: check}
+  - {match: 'minimax_h3_hybrid', type: model, family: minimax-h3, modes: [hybrid], variant: standard}
+  - {match: 'minimax_h3_fl2va', type: model, family: minimax-h3, modes: [fl2va], variant: standard}
+  - {match: 'minimax_h3_ref2va', type: model, family: minimax-h3, modes: [ref2va], variant: standard}
+  - {match: 'minimax_h3_image|p-h3-image_int8', type: model, family: minimax-h3-image, modes: [t2i, edit], variant: standard}
+  - {match: '^(diffusion_models|unet)/.*(flux2-klein|f2k-9b)', type: model, family: flux2-klein, modes: [t2i, edit], variant: distilled}
+  - {match: '^(diffusion_models|unet)/.*krea2_turbo|krea2-.*turbo', type: model, family: krea-2, modes: [t2i, edit], variant: turbo}
+  - {match: '^(diffusion_models|unet)/.*krea2', type: model, family: krea-2, modes: [t2i, edit], variant: raw}
+  - {match: 'qwen_image_edit', type: model, family: qwen-image-edit, modes: [edit], variant: standard}
+  - {match: 'qwen_image_2\.1_turbo', type: model, family: qwen-image, modes: [t2i, edit], variant: turbo}
+  - {match: '^(diffusion_models|unet)/(qwen_image|qwen21)', type: model, family: qwen-image, modes: [t2i, edit], variant: standard}
+  - {match: 'z_image_turbo|zit-|z-image-turbo', type: model, family: z-image, modes: [t2i], variant: turbo}
+  - {match: 'z_image_bf16|zib-', type: model, family: z-image, modes: [t2i], variant: base}
+  - {match: 'kromoss', type: model, family: moss-image, modes: [t2i], variant: standard}
+  - {match: 'boogu_image_edit', type: model, family: boogu-image, modes: [edit], variant: base}
+  - {match: 'boogu_image_turbo', type: model, family: boogu-image, modes: [t2i], variant: turbo}
+  - {match: 'boogu_image_base', type: model, family: boogu-image, modes: [t2i], variant: base}
+  - {match: 'ernie-image', type: model, family: ernie-image, modes: [t2i], variant: turbo}
+  - {match: 'wan2\.2_i2v.*lightx2v_4step', type: model, family: wan-2.2, modes: [i2v], variant: a14b-lightx2v-4step}
+  - {match: 'wan2\.2_i2v', type: model, family: wan-2.2, modes: [i2v], variant: a14b}
+  - {match: 'wan2\.2_t2v', type: model, family: wan-2.2, modes: [t2v], variant: a14b}
+  - {match: 'wan2\.1_t2v', type: model, family: wan-2.1, modes: [t2v], variant: 14b}
+  - {match: 'wan2\.1_i2v', type: model, family: wan-2.1, modes: [i2v], variant: 14b}
+  - {match: 'ltx-2\.3-22b-distilled.*transformer', type: model, family: ltx-2.3, modes: [t2v, i2v], variant: distilled}
+  - {match: 'ltx-2\.3-22b-dev', type: model, family: ltx-2.3, modes: [t2v, i2v], variant: dev}
+  - {match: 'acestep_v1\.5', type: model, family: ace-step-1.5, modes: [text2music, repaint, cover], variant: xl-turbo}
+  - {match: 'minimax_music3_dit', type: model, family: minimax-music-3, modes: [text2music], variant: standard}
+  - {match: 'seedvr2_ema_7b', type: model, family: seedvr2, modes: [video_upscale, image_upscale], variant: 7b}
+  - {match: 'seedvr2_ema_3b', type: model, family: seedvr2, modes: [video_upscale, image_upscale], variant: 3b}
+  - {match: '^checkpoints/.*(illustrious|il-)', type: model, family: sdxl, modes: [t2i, i2i], variant: standard}
+  # --- LoRAs (loras/) ---
+  - {match: '^loras/.*(minimax_h3|h3加速|^loras/h3/|h3upscale|dmad_minimax)', type: lora, family: minimax-h3}
+  - {match: '^loras/.*(wan2\.2|wan22|svi_v2_pro_wan2\.2|^loras/wan2\.2/)', type: lora, family: wan-2.2}
+  - {match: '^loras/wan/(wan2\.2|一致性|动态|稳定性)', type: lora, family: wan-2.2}
+  - {match: '^loras/.*(wan2\.1|wan21|lightx2v_i2v_14b|fastwan|^loras/wan/lightx2v)', type: lora, family: wan-2.1}
+  - {match: '^loras/.*(i2v_lightx2v_(high|low)_noise)', type: lora, family: wan-2.2}
+  - {match: '^loras/video/(guozi|vaglokr|动作迁移)', type: lora, family: wan-2.2}
+  - {match: '^loras/.*ltx-2\.3', type: lora, family: ltx-2.3}
+  - {match: '^loras/.*(qwen-image-edit|qwenedit|qwen-image-edit-f2p)', type: lora, family: qwen-image-edit}
+  - {match: '^loras/.*(qwen|vnccs_qi2|pixelsmile)', type: lora, family: qwen-image}
+  - {match: '^loras/.*(flux2|flux-2-klein|klein|f2k)', type: lora, family: flux2-klein}
+  - {match: '^loras/.*krea2', type: lora, family: krea-2}
+  - {match: '^loras/.*(zimage|z-image|zit)', type: lora, family: z-image}
+  - {match: '^loras/moss-image', type: lora, family: moss-image}
+  - {match: '^loras/sdxl', type: lora, family: sdxl}
+  - {match: '^loras/(multiangle)', type: lora, family: qwen-image-edit}
+  - {match: '^loras/(8-steps-dmd|best_faceid|viggle)', type: lora, family: unknown}
+
+functions:
+  - {match: 'turbo|lightning|lightx2v|lcm|dmd|distill|step|fastwan|加速', class: acceleration}
+  - {match: 'style|cinematic|afterlight|myth|portr|anime|漫|色调|live 2d', class: style}
+  - {match: 'real|enhancer|detail|aesthetic|质量|hps|mps|quality|一致性|稳定性|流畅|lockstab|vbvr', class: realism_detail}
+  - {match: 'flux2(冷暖|头发|灯光|皮肤|背景|胖瘦|质量)|slider', class: slider}
+  - {match: 'character|faceid|identity|head|body_swap|换头|换身|人物替换|f2p|swap', class: identity}
+  - {match: 'motion|动作|camera|rotation|multi ?angle|multiple-angles|motion-track|pusa|svi', class: motion_camera}
+  - {match: 'outpaint|扩展|watermark|水印|edit|consist|put it here|pose|control|relight|inp', class: edit_tool}
+  - {match: 'upscale|restore', class: refine}
+  - {match: 'quadview|四视图|sheet|turnaround', class: asset_helper}
+  - {match: 'weapon|combat|fushiruyao|guozi|弹弹|摇摆', class: concept_action}
+  - {match: 'high[_-]?noise|_high_|-high|high_lora|提高h|提升h|mps', experts: high_noise}
+  - {match: 'low[_-]?noise|_low_|-low|low_lora|提高l|提升l|hps2\.1', experts: low_noise}

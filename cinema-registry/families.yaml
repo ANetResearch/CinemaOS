@@ -1,0 +1,457 @@
+# CinemaOS model family descriptors (see docs/topics/ecosystem.rst).
+#
+# A null numeric value means "use the workflow template default"; it is never
+# guessed. Every family carries `verified`: true only when the values below
+# were checked against the publisher's documentation or local measurements.
+# Values marked with `prior` are starting points to be replaced by profiling.
+
+- family: minimax-h3
+  display_name: MiniMax H3
+  lineage: minimax-h3
+  modality: video
+  tier: A
+  verified: true
+  modes:
+    - {id: fl2va, inputs: [prompt, first_frame, last_frame_optional, audio_refs_optional], max_refs: 2, joint_audio: true}
+    - {id: ref2va, inputs: [prompt, reference_images, reference_audio_optional, reference_video_optional], max_refs: 12, joint_audio: true}
+    - {id: hybrid, inputs: [prompt, first_frame, reference_images], max_refs: 12, joint_audio: true}
+  variants:
+    - {id: standard, steps: null, cfg: null}
+    - {id: turbo-8step, steps: 8, cfg: null, via_lora: true}
+    - {id: turbo-4step, steps: 4, cfg: null, via_lora: true}
+  canvas:
+    aspect_ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3"]
+    resolutions: ["480p", "768p", "1080p", "2k"]
+    fps: 24
+    duration_sec: {min: 2, max: 15}
+    frame_rule: "17k+5"
+  prompt_dialect:
+    style: structured_six_section
+    schema: H3PromptSchema
+    negative_prompt: none
+    languages: {visual: en, dialogue: zh}
+    notes:
+      - "Six sections: subject_definitions, summary, retention_analysis, detailed_description, overall_soundscape, non_diegetic_music."
+      - "<Subject N> always comes from <Picture N>; never reference a picture that was not sent."
+      - "One main camera move per shot with start and end framing; Start/Middle/End action beats; Mood and Blur lines."
+      - "Dialogue verbatim inside <d>[Chinese] ...</d>; about four Chinese characters per second at most."
+      - "non_diegetic_music defaults to N/A; score is added in post."
+  adapters: {formats: [lora], compatible_lineages: [minimax-h3], experts: none, max_loras: 8}
+  license: {class: commercial_ok, note: "Check the published model licence."}
+  compiler: minimax_h3
+
+- family: minimax-h3-image
+  display_name: MiniMax H3-Image
+  lineage: minimax-h3-image
+  modality: image
+  tier: A
+  verified: true
+  modes:
+    - {id: t2i, inputs: [prompt]}
+    - {id: edit, inputs: [prompt, reference_images], max_refs: 8}
+  variants:
+    - {id: standard, steps: null, cfg: null}
+  canvas:
+    aspect_ratios: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "1:3", "3:1"]
+    resolutions: ["1k", "2k"]
+  prompt_dialect:
+    style: natural_language
+    negative_prompt: none
+    languages: {visual: [en, zh]}
+    notes:
+      - "Describe subject, composition, light, materials and camera language in full sentences."
+      - "For edits, state what must stay unchanged and what changes, referring to each reference image by its slot."
+  adapters: {formats: [lora], compatible_lineages: [minimax-h3-image], max_loras: 4}
+  license: {class: commercial_ok}
+  compiler: minimax_h3
+
+- family: flux2-klein
+  display_name: FLUX.2 [klein]
+  lineage: flux2-klein
+  modality: image
+  tier: A
+  verified: false
+  modes:
+    - {id: t2i, inputs: [prompt]}
+    - {id: edit, inputs: [prompt, reference_images], max_refs: 4}
+  variants:
+    - {id: distilled, steps: 4, cfg: 1.0, prior: true}
+    - {id: base, steps: null, cfg: null}
+  canvas:
+    aspect_ratios: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"]
+    resolutions: ["1mp", "2mp"]
+    multiple_of: 16
+  prompt_dialect:
+    style: natural_language
+    negative_prompt: none
+    languages: {visual: [en, zh]}
+    notes:
+      - "Prose description ordered as subject, action, setting, composition, light, style; no tag lists."
+      - "Guidance-distilled variants ignore negative prompts; state exclusions positively."
+  adapters: {formats: [lora, lokr], compatible_lineages: [flux2-klein], max_loras: 4}
+  license: {class: check, note: "The 4B and 9B releases carry different licences; verify per checkpoint."}
+  compiler: flux
+
+- family: flux1
+  display_name: FLUX.1 [dev]
+  lineage: flux1
+  modality: image
+  tier: B
+  verified: false
+  modes:
+    - {id: t2i, inputs: [prompt]}
+  variants:
+    - {id: dev, steps: null, cfg: null}
+  canvas:
+    aspect_ratios: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"]
+    resolutions: ["1mp"]
+    multiple_of: 16
+  prompt_dialect:
+    style: natural_language
+    negative_prompt: none
+    languages: {visual: [en]}
+    notes: ["English prose prompts; trigger words from the LoRA card placed near the start."]
+  adapters: {formats: [lora], compatible_lineages: [flux1], max_loras: 4}
+  license: {class: non_commercial, note: "FLUX.1 [dev] licence restricts commercial use of the model and possibly derivatives."}
+  compiler: flux
+
+- family: qwen-image
+  display_name: Qwen-Image (2512 / 2.1)
+  lineage: qwen-image
+  modality: image
+  tier: A
+  verified: false
+  modes:
+    - {id: t2i, inputs: [prompt]}
+    - {id: edit, inputs: [prompt, control_images], max_refs: 3}
+  variants:
+    - {id: standard, steps: null, cfg: null}
+    - {id: turbo, steps: 8, cfg: 1.0, prior: true}
+    - {id: lightning-8step, steps: 8, cfg: 1.0, via_lora: true, prior: true}
+    - {id: lightning-4step, steps: 4, cfg: 1.0, via_lora: true, prior: true}
+  canvas:
+    aspect_ratios: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"]
+    resolutions: ["1mp", "2mp"]
+    multiple_of: 16
+  prompt_dialect:
+    style: natural_language
+    negative_prompt: optional
+    languages: {visual: [zh, en]}
+    text_rendering: strong
+    notes:
+      - "Chinese or English prose; quote any text to be rendered exactly, with its position and typeface."
+      - "Negative prompts take effect only when classifier-free guidance is active (not on turbo or lightning settings)."
+  adapters: {formats: [lora, lokr], compatible_lineages: [qwen-image], max_loras: 4}
+  license: {class: commercial_ok, note: "Apache-2.0 per the publisher."}
+  compiler: qwen_image
+
+- family: qwen-image-edit
+  display_name: Qwen-Image-Edit (2511)
+  lineage: qwen-image
+  modality: image
+  tier: A
+  verified: false
+  modes:
+    - {id: edit, inputs: [prompt, control_images], max_refs: 3}
+  variants:
+    - {id: standard, steps: null, cfg: null}
+    - {id: lightning-4step, steps: 4, cfg: 1.0, via_lora: true, prior: true}
+  canvas:
+    aspect_ratios: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"]
+    resolutions: ["1mp"]
+    multiple_of: 16
+  prompt_dialect:
+    style: edit_instruction
+    negative_prompt: optional
+    languages: {visual: [zh, en]}
+    notes:
+      - "Imperative edit instruction: what changes, what stays, referring to image 1, image 2 ... by order."
+      - "Function LoRAs such as multiple angles or outpainting require their documented trigger phrasing."
+  adapters: {formats: [lora], compatible_lineages: [qwen-image], max_loras: 3}
+  license: {class: commercial_ok}
+  compiler: qwen_image
+
+- family: z-image
+  display_name: Z-Image (Turbo / Base)
+  lineage: z-image
+  modality: image
+  tier: A
+  verified: false
+  modes:
+    - {id: t2i, inputs: [prompt]}
+  variants:
+    - {id: turbo, steps: 8, cfg: 1.0, prior: true}
+    - {id: base, steps: null, cfg: null}
+  canvas:
+    aspect_ratios: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"]
+    resolutions: ["1mp", "2mp"]
+    multiple_of: 16
+  prompt_dialect:
+    style: natural_language
+    negative_prompt: base_only
+    languages: {visual: [zh, en]}
+    text_rendering: strong
+    notes:
+      - "Long, concrete prose works well; photographic vocabulary (lens, light, film) is honoured."
+      - "Turbo runs without classifier-free guidance, so negative prompts have no effect there."
+  adapters: {formats: [lora], compatible_lineages: [z-image], max_loras: 4}
+  license: {class: commercial_ok, note: "Apache-2.0 per the publisher."}
+  compiler: generic_diffusers
+
+- family: krea-2
+  display_name: Krea 2 (Raw / Turbo)
+  lineage: krea-2
+  modality: image
+  tier: A
+  verified: false
+  modes:
+    - {id: t2i, inputs: [prompt]}
+    - {id: edit, inputs: [prompt, reference_images], max_refs: 2}
+  variants:
+    - {id: raw, steps: null, cfg: null}
+    - {id: turbo, steps: null, cfg: null}
+  canvas:
+    aspect_ratios: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"]
+    resolutions: ["1mp", "2mp"]
+    multiple_of: 16
+  prompt_dialect:
+    style: natural_language
+    negative_prompt: none
+    languages: {visual: [en]}
+    notes: ["Aesthetic-oriented model; describe photographic intent and mood in prose."]
+  adapters: {formats: [lora], compatible_lineages: [krea-2], max_loras: 4}
+  license: {class: check}
+  compiler: generic_diffusers
+
+- family: moss-image
+  display_name: MOSS-Image
+  lineage: moss-image
+  modality: image
+  tier: B
+  verified: false
+  modes:
+    - {id: t2i, inputs: [prompt]}
+  variants:
+    - {id: standard, steps: null, cfg: null}
+  canvas:
+    aspect_ratios: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"]
+    resolutions: ["1mp"]
+  prompt_dialect:
+    style: natural_language
+    negative_prompt: optional
+    languages: {visual: [zh, en]}
+    notes: ["Portrait and aesthetic detail are its strengths; describe skin, light and lens precisely."]
+  adapters: {formats: [lora], compatible_lineages: [moss-image], max_loras: 3}
+  license: {class: check}
+  compiler: moss
+
+- family: boogu-image
+  display_name: Boogu Image
+  lineage: boogu-image
+  modality: image
+  tier: B
+  verified: false
+  modes:
+    - {id: t2i, inputs: [prompt]}
+    - {id: edit, inputs: [prompt, reference_images], max_refs: 2}
+  variants:
+    - {id: base, steps: null, cfg: null}
+    - {id: turbo, steps: null, cfg: null}
+  canvas:
+    aspect_ratios: ["1:1", "3:4", "4:3", "9:16", "16:9"]
+    resolutions: ["1mp"]
+  prompt_dialect: {style: natural_language, negative_prompt: optional, languages: {visual: [en, zh]}}
+  adapters: {formats: [lora], compatible_lineages: [boogu-image], max_loras: 3}
+  license: {class: check}
+  compiler: generic_diffusers
+
+- family: ernie-image
+  display_name: ERNIE-Image
+  lineage: ernie-image
+  modality: image
+  tier: B
+  verified: false
+  modes:
+    - {id: t2i, inputs: [prompt]}
+  variants:
+    - {id: turbo, steps: null, cfg: null}
+  canvas:
+    aspect_ratios: ["1:1", "3:4", "4:3", "9:16", "16:9"]
+    resolutions: ["1mp"]
+  prompt_dialect: {style: natural_language, negative_prompt: optional, languages: {visual: [zh, en]}, text_rendering: strong}
+  adapters: {formats: [lora], compatible_lineages: [ernie-image], max_loras: 3}
+  license: {class: check}
+  compiler: generic_diffusers
+
+- family: sdxl
+  display_name: SDXL / Illustrious / NoobAI / Pony
+  lineage: sdxl
+  modality: image
+  tier: B
+  verified: false
+  modes:
+    - {id: t2i, inputs: [prompt, negative_prompt]}
+    - {id: i2i, inputs: [prompt, negative_prompt, init_image]}
+  variants:
+    - {id: standard, steps: null, cfg: null}
+  canvas:
+    aspect_ratios: ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"]
+    resolutions: ["1mp"]
+    multiple_of: 8
+  prompt_dialect:
+    style: tags
+    negative_prompt: required
+    languages: {visual: [en]}
+    max_tokens: 225
+    notes:
+      - "Comma-separated tags; Illustrious and NoobAI use Danbooru-style tags with quality tags first."
+      - "A negative prompt is part of every request."
+  adapters: {formats: [lora, locon, lokr, dora], compatible_lineages: [sdxl], max_loras: 5}
+  license: {class: check, note: "Derivative checkpoints carry their own licences."}
+  compiler: generic_diffusers
+
+- family: wan-2.2
+  display_name: Wan 2.2 (A14B / TI2V-5B)
+  lineage: wan-2.2
+  modality: video
+  tier: A
+  verified: false
+  modes:
+    - {id: t2v, inputs: [prompt, negative_prompt_optional]}
+    - {id: i2v, inputs: [prompt, first_frame, negative_prompt_optional]}
+    - {id: flf2v, inputs: [prompt, first_frame, last_frame]}
+  variants:
+    - {id: a14b, steps: null, cfg: null, experts: [high_noise, low_noise]}
+    - {id: a14b-lightx2v-4step, steps: 4, cfg: 1.0, via_lora: true, experts: [high_noise, low_noise], prior: true}
+  canvas:
+    aspect_ratios: ["16:9", "9:16", "1:1"]
+    resolutions: ["480p", "720p"]
+    fps: 16
+    duration_sec: {min: 2, max: 5}
+    frame_rule: "4k+1"
+  prompt_dialect:
+    style: natural_language
+    negative_prompt: optional
+    languages: {visual: [zh, en]}
+    notes:
+      - "Describe subject, motion and camera movement explicitly in one or two dense sentences per beat."
+      - "High-noise and low-noise experts take separate LoRA files and weights."
+  adapters: {formats: [lora], compatible_lineages: [wan-2.2], experts: [high_noise, low_noise], max_loras: 4}
+  license: {class: commercial_ok, note: "Apache-2.0 per the publisher."}
+  compiler: generic_diffusers
+
+- family: wan-2.1
+  display_name: Wan 2.1 (14B)
+  lineage: wan-2.1
+  modality: video
+  tier: B
+  verified: false
+  modes:
+    - {id: t2v, inputs: [prompt]}
+    - {id: i2v, inputs: [prompt, first_frame]}
+  variants:
+    - {id: 14b, steps: null, cfg: null}
+    - {id: 14b-lightx2v, steps: 4, cfg: 1.0, via_lora: true, prior: true}
+  canvas:
+    aspect_ratios: ["16:9", "9:16"]
+    resolutions: ["480p", "720p"]
+    fps: 16
+    duration_sec: {min: 2, max: 5}
+    frame_rule: "4k+1"
+  prompt_dialect: {style: natural_language, negative_prompt: optional, languages: {visual: [zh, en]}}
+  adapters: {formats: [lora], compatible_lineages: [wan-2.1], max_loras: 4}
+  license: {class: commercial_ok}
+  compiler: generic_diffusers
+
+- family: ltx-2.3
+  display_name: LTX-2.3 (22B)
+  lineage: ltx-2.3
+  modality: video
+  tier: A
+  verified: false
+  modes:
+    - {id: t2v, inputs: [prompt]}
+    - {id: i2v, inputs: [prompt, first_frame]}
+    - {id: ic_control, inputs: [prompt, control_video]}
+  variants:
+    - {id: dev, steps: null, cfg: null}
+    - {id: distilled, steps: 8, cfg: 1.0, via_lora: true, prior: true}
+  canvas:
+    aspect_ratios: ["16:9", "9:16", "1:1"]
+    resolutions: ["720p", "1080p"]
+    fps: 24
+    duration_sec: {min: 2, max: 10}
+    frame_rule: "8k+1"
+    multiple_of: 32
+  prompt_dialect:
+    style: natural_language
+    negative_prompt: optional
+    languages: {visual: [en]}
+    notes:
+      - "One flowing paragraph in present tense: action, camera movement, lighting, then audio."
+      - "IC-LoRAs (in-context control) need a control video in the documented role."
+  adapters: {formats: [lora], compatible_lineages: [ltx-2.3], max_loras: 3}
+  license: {class: check, note: "LTX-2 community licence; verify revenue thresholds."}
+  compiler: ltx
+
+- family: seedvr2
+  display_name: SeedVR2
+  lineage: seedvr2
+  modality: upscale
+  tier: A
+  verified: false
+  modes:
+    - {id: video_upscale, inputs: [video]}
+    - {id: image_upscale, inputs: [image]}
+  variants:
+    - {id: 3b, steps: 1, cfg: null}
+    - {id: 7b, steps: 1, cfg: null}
+  canvas: {resolutions: ["1080p", "2k", "4k"]}
+  prompt_dialect: {style: none, negative_prompt: none}
+  adapters: {formats: [], max_loras: 0}
+  license: {class: commercial_ok}
+  compiler: generic_diffusers
+
+- family: ace-step-1.5
+  display_name: ACE-Step 1.5
+  lineage: ace-step-1.5
+  modality: audio
+  tier: A
+  verified: false
+  modes:
+    - {id: text2music, inputs: [tags, lyrics_optional]}
+    - {id: repaint, inputs: [tags, source_audio, region]}
+    - {id: cover, inputs: [tags, source_audio]}
+  variants:
+    - {id: xl-turbo, steps: 8, cfg: null, prior: true}
+  canvas: {duration_sec: {min: 10, max: 600}}
+  prompt_dialect:
+    style: music_tags
+    negative_prompt: none
+    languages: {lyrics: [zh, en]}
+    notes:
+      - "Comma-separated style tags (genre, instruments, mood, tempo in BPM, key) plus optional structured lyrics with [verse]/[chorus] markers."
+      - "Instrumental cues for picture use an [inst] lyrics block."
+  adapters: {formats: [lora], compatible_lineages: [ace-step-1.5], max_loras: 2}
+  license: {class: commercial_ok, note: "MIT per the publisher."}
+  compiler: audio
+
+- family: minimax-music-3
+  display_name: MiniMax Music 3
+  lineage: minimax-music-3
+  modality: audio
+  tier: A
+  verified: false
+  modes:
+    - {id: text2music, inputs: [style_prompt, lyrics_optional]}
+  variants:
+    - {id: standard, steps: null, cfg: null}
+  canvas: {duration_sec: {min: 10, max: 300}}
+  prompt_dialect:
+    style: music_description
+    negative_prompt: none
+    languages: {lyrics: [zh, en]}
+    notes: ["A prose style description (genre, instrumentation, mood, tempo) plus optional lyrics."]
+  adapters: {formats: [], max_loras: 0}
+  license: {class: commercial_ok, note: "Attribution and revenue threshold conditions apply."}
+  compiler: audio

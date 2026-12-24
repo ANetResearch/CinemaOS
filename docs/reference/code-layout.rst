@@ -1,7 +1,7 @@
 代码结构
 ========
 
-代码结构采用 Cinema-9B 设计原文第十节的建议研发目录（见 :doc:`/proposal/cinema-9b`）。每个顶层目录是一个独立的 Python 包，在同一个工作区（uv workspace）中管理；目录名使用连字符，导入名使用下划线，例如 ``cinema-ir`` 的导入名为 ``cinema_ir``。下表说明每个目录的职责；括号内为设计原文之外的细化。
+代码结构采用 Cinema-9B 设计原文第十节的建议研发目录（见 :doc:`/proposal/cinema-9b`）。目录名使用连字符。已实现的部分中，``cinema-ir`` 与 ``cinema-forge`` 是同一 Cargo 工作区中的 Rust 包；``cinema-model/training`` 中的训练与评测脚本以 Python 编写，由 ``cinema-forge`` 作为子进程启动（见 :doc:`/topics/forge`）。下表说明每个目录的职责；括号内为设计原文之外的细化。
 
 .. code-block:: text
 
@@ -14,7 +14,7 @@
    │   ├── composition_network/ 候选感知联合预测网络（Cross-Attention + Set Transformer）
    │   ├── training/            V0.1–V0.4 训练流程、评测与判定实验（冻结编码器特征离线缓存）
    │   └── continual_learning/  持续训练、回放缓冲、影子评估与晋升
-   ├── cinema-ir/
+   ├── cinema-ir/               （Rust）协议类型、家族描述、注册协议、H3 渲染、Cinema Validator、确定性解析
    │   ├── schemas/             Cinema IR 十二个顶层模块的 JSON Schema（含三条时间轴）
    │   ├── validators/          Cinema Validator 的十个校验模块
    │   └── serialization/       JSON 读写、事件化差分、OpenTimelineIO 导出
@@ -44,7 +44,8 @@
    ├── cinema-editor/           剪辑室：样片标注、剪点评分、节奏模型、序列求解、审片、补拍请求；（Music Map 与混音计划）
    ├── cinema-director/         导演台：角色、决策提供者、阶段循环、预算与终止；（预演：动态故事板、Virtual Set、Animatic）
    ├── cinema-experience/       制作轨迹记录、Trajectory 与 Decision 数据导出
-   ├── cinema-datasets/         十二个专项数据集的构造、反向构造、过滤、版本冻结与留出集
+   ├── cinema-datasets/         十二个专项数据集的构造、反向构造、过滤、版本冻结与留出集（tasks/ 教师模板，seeds.yaml 种子词表）
+   ├── （cinema-forge/）        （Rust）训练控制台：网页界面与接口、数据集构建、训练与评测调度
    ├── （cinema-store/）        项目存储：事件日志、物化视图、CAS 与版本图（见项目存储一章）
    └── （cinema-cli/）          命令行与项目管理：cinema new、run、status、export，交付打包
 
@@ -60,7 +61,7 @@
    * - 方面
      - 选择
    * - 语言
-     - Python 3.11 及以上；类型标注与数据类（pydantic）描述全部数据结构
+     - Rust（协议、校验、编译与服务）；Python 3.11 及以上用于训练与评测脚本
    * - 存储
      - SQLite（WAL）起步，存储接口可切换至 PostgreSQL；媒体使用本地 CAS
    * - 时间轴
@@ -72,4 +73,4 @@
    * - Schema
      - JSON Schema（动作、工作流模板参数、标注格式）
    * - 训练
-     - PyTorch 与 Transformers；Cinema-9B 主干以 LoRA 微调，训练任务经平台的训练服务执行；冻结编码器的特征离线计算并缓存
+     - PyTorch、Transformers 与 PEFT；Cinema-9B 主干以 LoRA 微调，由 Cinema Forge 调度训练与评测子进程；冻结编码器的特征离线计算并缓存

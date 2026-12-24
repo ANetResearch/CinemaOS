@@ -1,0 +1,27 @@
+# cinema-forge configuration (example). Copy to forge.toml and adjust paths.
+# Secrets never go here: the access key and the teacher key live in the
+# secrets file (mode 0600), one KEY=value per line:
+#   FORGE_ACCESS_KEY=<at least 16 characters>
+#   TEACHER_API_KEY=<OpenAI-compatible gateway key>
+
+listen = "0.0.0.0:28100"
+data_dir = "/srv/cinemaos/forge"
+secrets_file = "/srv/cinemaos/forge/secrets/forge.env"
+repo_dir = "/srv/cinemaos/src/CinemaOS"
+python = "/srv/cinemaos/venv/bin/python"
+base_model = "/srv/cinemaos/models/Qwen3.5-9B"
+model_library = "/srv/models"
+
+[gpu]
+# Cards this service may use at all. On a shared host list only the cards
+# assigned to CinemaOS.
+allowed = [0, 1, 2, 3]
+min_free_gib = 64
+max_util = 20
+headroom_gib = 24
+
+[teacher]
+base_url = "https://api.example.com/v1"
+model = "teacher-model-id"
+concurrency = 48
+timeout_sec = 900

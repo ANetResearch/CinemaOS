@@ -5,10 +5,13 @@ __pycache__/
 venv/
 build/
 dist/
+target/
 docs/_build/
 .pytest_cache/
 .mypy_cache/
-# Local deployment notes and credentials never enter the repository.
+# Local deployment configuration and credentials never enter the repository.
 deploy/local/
+forge.toml
 *.local.yaml
 .env
+*.env
