@@ -25,3 +25,9 @@ base_url = "https://api.example.com/v1"
 model = "teacher-model-id"
 concurrency = 48
 timeout_sec = 900
+
+# Model test server (optional; these are the defaults).
+[test]
+idle_minutes = 20
+mem_gib = 40.0
+min_free_gib = 36.0

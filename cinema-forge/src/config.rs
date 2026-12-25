@@ -23,6 +23,24 @@ pub struct TeacherCfg {
     pub timeout_sec: u64,
 }
 
+/// Model test server (see modeltest.rs). All fields are optional in forge.toml.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct TestCfg {
+    /// The test server exits after this many minutes without requests.
+    pub idle_minutes: u32,
+    /// Memory cap of the test server in GiB.
+    pub mem_gib: f64,
+    /// A card is used for the test server only with at least this much free.
+    pub min_free_gib: f64,
+}
+
+impl Default for TestCfg {
+    fn default() -> Self {
+        Self { idle_minutes: 20, mem_gib: 40.0, min_free_gib: 36.0 }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub listen: String,
@@ -35,6 +53,8 @@ pub struct Config {
     pub model_library: PathBuf,
     pub gpu: GpuPolicy,
     pub teacher: TeacherCfg,
+    #[serde(default)]
+    pub test: TestCfg,
 }
 
 impl Config {

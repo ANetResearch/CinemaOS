@@ -27,7 +27,12 @@ pub fn open(path: &Path) -> Result<Connection> {
            status TEXT NOT NULL, stats TEXT NOT NULL DEFAULT '{}', dir TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS evals(
            id TEXT PRIMARY KEY, job_id TEXT, model TEXT NOT NULL, dataset_id TEXT NOT NULL,
-           created TEXT NOT NULL, report TEXT NOT NULL DEFAULT '{}');",
+           created TEXT NOT NULL, report TEXT NOT NULL DEFAULT '{}');
+         CREATE TABLE IF NOT EXISTS tests(
+           id TEXT PRIMARY KEY, created TEXT NOT NULL, model TEXT NOT NULL, task TEXT NOT NULL, status TEXT NOT NULL,
+           gpu INTEGER, t_start REAL, t_first REAL, t_end REAL, prompt_tokens INTEGER, completion_tokens INTEGER,
+           ttft REAL, decode_tps REAL, prefill_tps REAL, seconds REAL, finish TEXT, json_strict INTEGER, json_valid INTEGER,
+           validator_ok INTEGER, errors INTEGER, warnings INTEGER, request TEXT, output TEXT, check_json TEXT, error TEXT);",
     )?;
     Ok(c)
 }

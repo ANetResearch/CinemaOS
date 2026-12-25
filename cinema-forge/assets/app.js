@@ -14,11 +14,16 @@ const REG_STATUS = { screened: "Screened", profiled: "Profiled", excluded: "Excl
 const badge = (s) => `<span class="badge st-${esc(s)}">${esc(STATUS[s] || s)}</span>`;
 const ROOT = new URL(".", document.baseURI).href.replace(/\/$/, "");
 let timer = null;
+// Navigation counter: a response that arrives after the user has moved to
+// another page is dropped, so a slow page never overwrites the current one.
+let NAV = 0;
 
 async function api(path, opt = {}) {
+  const n = NAV;
   const r = await fetch("api/v1" + path, { headers: { "Content-Type": "application/json" }, credentials: "same-origin", ...opt });
   if (r.status === 401) { location.href = "login"; throw new Error("Authentication required."); }
   const j = await r.json().catch(() => ({}));
+  if (n !== NAV) throw Object.assign(new Error("The page changed before the response arrived."), { navigated: true });
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
@@ -48,7 +53,7 @@ function lineChart(el, series, { xLabel = "Step", yLabel = "Loss", height = 300 
   if (!all.length) { el.innerHTML = `<p class="muted">No data yet.</p>`; return; }
   const cs = getComputedStyle(el);
   const inner = el.clientWidth - parseFloat(cs.paddingLeft || 0) - parseFloat(cs.paddingRight || 0);
-  const W = Math.max(480, inner || 720), H = height, m = { l: 60, r: 136, t: 14, b: 42 };
+  const W = Math.max(480, inner || 720), H = height, m = { l: 60, r: 136, t: 26, b: 42 };
   const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
   const x0 = Math.min(...xs), x1 = Math.max(...xs) || 1;
   let y0 = Math.min(...ys), y1 = Math.max(...ys);
@@ -288,6 +293,379 @@ pages.playground = async () => {
   $("#hgo").onclick = async () => { try { const r = await post("/compile/h3", JSON.parse($("#hin").value)); $("#hout").textContent = r.text; } catch (e) { $("#hout").textContent = e.message; } };
 };
 
+// ---------------------------------------------------------------- model test
+
+// One page-level state object; the page keeps it while the hash stays on #/test.
+const T = { run: null, since: 0, ticks: [], text: "", last: {}, reference: null, sample: null, families: [], status: null, tick: 0, busy: false };
+const SERVER_STATE = { stopped: "Not loaded", starting: "Starting", loading: "Loading the model", ready: "Ready", failed: "Failed" };
+const LEVELS = ["novice", "creator", "director", "technical", "brief"];
+
+function ago(sec) {
+  if (sec === null || sec === undefined) return "—";
+  const s = Math.max(0, Math.round(sec));
+  return s < 90 ? `${s} s` : `${Math.round(s / 60)} min`;
+}
+
+function testTile(k, v, d = "", mono = false) {
+  return `<div class="card tile"><div class="k">${esc(k)}</div><div class="v${mono ? " mono" : ""}">${v}</div><div class="d">${d}</div></div>`;
+}
+
+pages.test = async () => {
+  const [st, ds, fam] = await Promise.all([api("/test"), api("/datasets"), api("/families")]);
+  T.families = fam.families || [];
+  T.status = st;
+  const sets = ds.datasets.filter((x) => x.status === "ready" && x.stats.eval > 0);
+  const models = st.models;
+  const firstAdapter = models.find((m) => m.kind === "adapter") || models[0];
+  const tasks = ["C01", "C02", "C03", "C04", "C05", "C06", "C07", "C08", "C09", "C10", "C11", "C12"];
+  show(`<h1>Model test</h1><p class="sub">Run Cinema-9B on a request, check the output against the task protocol with Cinema Validator, and measure inference speed. The test server holds the base model on one permitted GPU, attaches the selected adapter on demand, serves one request at a time and exits after ${fmt(st.config.idle_minutes)} minutes without requests. It uses a card only when every process on it belongs to Forge.</p>
+  <div class="tiles" id="tsrv"></div>
+  <div class="row"><button class="ghost" id="tload">Load the test server</button><button class="ghost" id="tunload">Unload</button><span class="muted" id="tsrvmsg"></span></div>
+  <div class="grid2">
+    <div class="card"><h2>Request</h2>
+      <div class="row">
+        <label>Model<select id="tmodel">${models.map((m) => `<option value="${esc(m.id)}"${m.id === firstAdapter.id ? " selected" : ""}>${esc(m.label)}</option>`).join("")}</select></label>
+        <label>Task<select id="ttask">${tasks.map((t) => `<option${t === "C01" ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+        <label>Source<select id="tsrc"><option value="sample">Held-out sample</option><option value="compose">Compose a C01 request</option><option value="json">Edit the input JSON</option></select></label>
+      </div>
+      <div id="tsample">
+        <div class="row">
+          <label>Dataset<select id="tds">${sets.map((x) => `<option value="${esc(x.id)}">${esc(x.name)} · ${esc(x.id)}</option>`).join("")}</select></label>
+          <label>Generator<select id="tgen"><option value="">All</option></select></label>
+          <label>User level<select id="tlvl"><option value="">All</option>${LEVELS.map((l) => `<option>${l}</option>`).join("")}</select></label>
+        </div>
+        <div class="row"><button class="ghost" id="tprev">Previous</button><button class="ghost" id="tnext">Next</button><button class="ghost" id="trand">Random</button><span class="muted" id="tsinfo"></span></div>
+      </div>
+      <div id="tcompose" style="display:none">
+        <div class="row">
+          <label>Target family<select id="cfam">${T.families.filter((f) => f.modes && f.modes.length).map((f) => `<option value="${esc(f.family)}"${f.family === "minimax-h3" ? " selected" : ""}>${esc(f.display_name)}</option>`).join("")}</select></label>
+          <label>Mode<select id="cmode"></select></label>
+          <label>Output format<select id="cfmt"><option value="text">Text prompt</option><option value="json">JSON fields</option></select></label>
+          <label>User level<select id="clvl">${LEVELS.slice(0, 4).map((l) => `<option>${l}</option>`).join("")}</select></label>
+        </div>
+        <div class="row">
+          <label>Aspect ratio<select id="car"></select></label>
+          <label id="cdurl">Duration (s)<input id="cdur" type="number" min="1" step="1" value="8" style="width:110px"></label>
+          <label id="cresl">Resolution<select id="cres"></select></label>
+        </div>
+        <label>Request text<textarea id="creq" style="min-height:120px;font-family:var(--text);font-size:16px" placeholder="Describe the shot in plain words."></textarea></label>
+        <label style="margin-top:12px">Reference pictures, one per row as kind: description, in picture order<textarea id="cref" style="min-height:90px;font-family:var(--text);font-size:16px" placeholder="character: A 30-year-old delivery rider in a yellow rain jacket and black helmet.&#10;location: A narrow street at night, wet asphalt, a pink neon sign above a noodle shop."></textarea></label>
+        <p class="muted" id="crefhint" style="margin:6px 0 0"></p>
+        <label style="margin-top:12px">Dialogue, one line per row as Speaker: line (optional)<textarea id="cdlg" style="min-height:70px;font-family:var(--text);font-size:16px"></textarea></label>
+        <div class="row" style="margin-top:12px"><button class="ghost" id="cbuild">Build the input</button><span class="muted">The family card is added from the registry when the input omits it.</span></div>
+      </div>
+      <details open><summary>Input JSON</summary><textarea id="tin" aria-label="Input JSON" spellcheck="false" style="min-height:240px">{}</textarea></details>
+      <div class="row" style="margin-top:14px">
+        <label>Maximum new tokens<input id="tmax" type="number" min="16" max="16384" step="256" value="8192" style="width:150px"></label>
+        <label>Decoding<select id="tdec"><option value="greedy">Greedy</option><option value="sample">Sampling</option></select></label>
+        <label>Temperature<input id="ttemp" type="number" min="0" max="2" step="0.05" value="0.7" style="width:110px"></label>
+        <label>Top-p<input id="ttopp" type="number" min="0" max="1" step="0.05" value="0.8" style="width:110px"></label>
+        <label>Seed<input id="tseed" type="number" value="0" style="width:110px"></label>
+      </div>
+      <div class="row"><button class="go" id="trun">Run</button><button class="ghost" id="tstop" disabled>Stop</button><span id="tmsg"></span></div>
+    </div>
+    <div class="card"><h2>Live</h2>
+      <div class="tiles" id="tlive"></div>
+      <div id="tchart"></div>
+      <h3 class="muted" style="font-size:15px;margin:16px 0 4px">Output stream</h3>
+      <pre id="tstream" style="max-height:420px"></pre>
+    </div>
+  </div>
+  <h2>Structured check</h2><div id="tcheck"><p class="muted">Run a test to check its output.</p></div>
+  <h2>Throughput</h2><div class="tiles" id="tthr"></div><div class="grid2"><div id="ttpmout"></div><div id="ttpmin"></div></div>
+  <h2>Recent tests</h2><div id="thist"></div>`);
+
+  // Source panes.
+  const src = $("#tsrc");
+  const showSrc = () => { $("#tsample").style.display = src.value === "sample" ? "" : "none"; $("#tcompose").style.display = src.value === "compose" ? "" : "none"; if (src.value === "compose") $("#ttask").value = "C01"; };
+  src.onchange = showSrc;
+  let idx = 0;
+  const loadSample = async (i) => {
+    if (!$("#tds").value) { $("#tsinfo").textContent = "No dataset with an evaluation split."; return; }
+    const q = new URLSearchParams({ dataset: $("#tds").value, task: $("#ttask").value, generator: $("#tgen").value, level: $("#tlvl").value, index: String(Math.max(0, i)) });
+    $("#tsinfo").textContent = "Loading the evaluation split…";
+    const r = await api("/test/samples?" + q);
+    const gens = Object.entries(r.generators || {});
+    const keep = $("#tgen").value;
+    $("#tgen").innerHTML = `<option value="">All</option>` + gens.map(([g, n]) => `<option value="${esc(g)}"${g === keep ? " selected" : ""}>${esc(g)} (${fmt(n)})</option>`).join("");
+    if (!r.sample) { $("#tsinfo").textContent = "No held-out sample matches."; T.reference = null; T.sample = null; return; }
+    idx = r.index;
+    T.sample = r.sample; T.reference = r.sample.output;
+    $("#tin").value = JSON.stringify(r.sample.input, null, 2);
+    $("#tsinfo").innerHTML = `Sample ${fmt(r.index + 1)} of ${fmt(r.total)} · <span class="mono">${esc(r.sample.id)}</span>${r.sample.level ? ` · ${esc(r.sample.level)}` : ""}`;
+  };
+  const sampleErr = (e) => { const el = $("#tsinfo"); if (el && !e.navigated) el.innerHTML = `<span class="err">${esc(e.message)}</span>`; };
+  $("#tprev").onclick = () => loadSample(idx - 1).catch(sampleErr);
+  $("#tnext").onclick = () => loadSample(idx + 1).catch(sampleErr);
+  $("#trand").onclick = () => loadSample(Math.floor(Math.random() * 100000)).catch(sampleErr);
+  for (const id of ["#tds", "#tgen", "#tlvl"]) $(id).onchange = () => { idx = 0; loadSample(0).catch(sampleErr); };
+  $("#ttask").onchange = () => { if (src.value === "sample") { $("#tgen").value = ""; idx = 0; loadSample(0).catch(sampleErr); } };
+
+  // Compose a C01 request from the family card.
+  const famOf = () => T.families.find((f) => f.family === $("#cfam").value) || {};
+  const fillFam = () => {
+    const f = famOf(), c = f.canvas || {};
+    $("#cmode").innerHTML = (f.modes || []).map((m) => `<option>${esc(m.id)}</option>`).join("");
+    const ars = c.aspect_ratios || [];
+    $("#car").innerHTML = ars.length ? ars.map((a) => `<option${a === "16:9" ? " selected" : ""}>${esc(a)}</option>`).join("") : `<option value="">Not applicable</option>`;
+    const res = c.resolutions || [];
+    $("#cres").innerHTML = res.length ? res.map((a) => `<option>${esc(a)}</option>`).join("") : `<option value="">Not applicable</option>`;
+    $("#cdurl").style.display = c.duration_sec ? "" : "none";
+    $("#cresl").style.display = f.modality === "image" && res.length ? "" : "none";
+    if (c.duration_sec) { $("#cdur").min = c.duration_sec.min; $("#cdur").max = c.duration_sec.max; }
+    const h3 = f.family === "minimax-h3";
+    $("#cfmt").disabled = !h3;
+    if (!h3) $("#cfmt").value = "json";
+    if (h3 && [...$("#cmode").options].some((o) => o.value === "ref2va")) $("#cmode").value = "ref2va";
+    refHint();
+  };
+  const refHint = () => {
+    const m = ((famOf().modes || []).find((x) => x.id === $("#cmode").value)) || {};
+    const kinds = { fl2va: "first_frame, then last_frame (optional)", ref2va: "character, location, prop or keyframe", hybrid: "first_frame, then character, location or prop" }[m.id];
+    $("#crefhint").textContent = m.inputs ? `Inputs of ${m.id}: ${m.inputs.join(", ")}.${kinds ? ` Reference kinds: ${kinds}.` : ""}${m.max_refs ? ` At most ${m.max_refs} references.` : ""}` : "";
+  };
+  $("#cmode").onchange = refHint;
+  $("#cfam").onchange = fillFam;
+  fillFam();
+  $("#cbuild").onclick = () => {
+    const f = famOf(), c = f.canvas || {};
+    const target = { family: f.family, mode: $("#cmode").value };
+    if (f.family === "minimax-h3" && $("#cfmt").value === "text") target.output_format = "text";
+    const constraints = {};
+    if ($("#car").value) constraints.aspect_ratio = $("#car").value;
+    if (c.duration_sec) constraints.duration_sec = Number($("#cdur").value);
+    if (f.modality === "image" && $("#cres").value) constraints.resolution = $("#cres").value;
+    if (f.family === "minimax-h3") constraints.score_in_clip = false;
+    const dialogue = $("#cdlg").value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => { const m = l.match(/^([^:\uff1a]{1,40})[:\uff1a]\s*(.+)$/); return m ? { speaker: m[1].trim(), line: m[2].trim() } : { speaker: "", line: l }; });
+    const references = $("#cref").value.split("\n").map((l) => l.trim()).filter(Boolean).map((l, i) => {
+      const m = l.match(/^([a-z_]{3,20})\s*[:\uff1a]\s*(.+)$/i);
+      return { asset_id: `ref_${i + 1}`, kind: m ? m[1].toLowerCase() : "character", description: (m ? m[2] : l).trim(), slot: `<Picture ${i + 1}>` };
+    });
+    const input = { user_level: $("#clvl").value, request_text: $("#creq").value.trim(), target, references, dialogue, constraints };
+    $("#tin").value = JSON.stringify(input, null, 2);
+    T.reference = null; T.sample = null;
+    $("#ttask").value = "C01";
+    $("#tmsg").innerHTML = `<span class="muted">Input built.</span>`;
+  };
+
+  $("#tload").onclick = async () => { $("#tsrvmsg").textContent = "Starting…"; try { const r = await post("/test/load"); $("#tsrvmsg").textContent = `Starting on GPU ${r.gpu}.`; } catch (e) { $("#tsrvmsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; } refreshServer(); };
+  $("#tunload").onclick = async () => { try { await post("/test/unload"); $("#tsrvmsg").textContent = "Unloaded."; } catch (e) { $("#tsrvmsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; } refreshServer(); };
+  $("#trun").onclick = startTest;
+  $("#tstop").onclick = async () => { if (T.run) { try { await post(`/test/runs/${T.run}/cancel`); } catch (e) { $("#tmsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; } } };
+
+  renderServer(st);
+  renderLive();
+  if (st.running) attach(st.running);
+  showSrc();
+  loadSample(0).catch(sampleErr);
+  refreshHistory();
+  T.tick = 0;
+  every(500, async () => {
+    T.tick++;
+    if (T.run) await pollRun();
+    if (T.tick % 10 === 0) { await refreshServer(); await refreshHistory(); }
+  });
+};
+
+async function refreshServer() {
+  try { const st = await api("/test"); T.status = st; renderServer(st); } catch (e) { /* the next poll retries */ }
+}
+
+function renderServer(st) {
+  const s = st.server, h = s.health || {};
+  const state = s.state === "ready" && h.busy ? "running" : s.state;
+  const label = state === "running" ? "Generating" : SERVER_STATE[s.state] || s.state;
+  const cls = { ready: "ready", running: "running", starting: "starting", loading: "running", failed: "failed", stopped: "cancelled" }[state] || state;
+  const idleLeft = h.idle_exit_seconds !== undefined ? h.idle_exit_seconds - h.idle_seconds : null;
+  $("#tsrv").innerHTML = [
+    testTile("Test server", `<span class="badge st-${esc(cls)}" style="font-size:20px">${esc(label)}</span>`, s.state === "failed" ? esc(h.error || "") : s.started ? `Started ${esc(s.started)}` : "Starts with the first test"),
+    testTile("GPU", s.gpu !== undefined ? fmt(s.gpu) : "—", s.cap_gib ? `Memory cap ${fmt(s.cap_gib, 1)} GiB` : `Permitted cards ${esc((st.config.allowed || []).join(", "))}`),
+    testTile("Model memory", h.mem_gib !== undefined && h.mem_gib !== null ? `${fmt(h.mem_gib, 1)} GiB` : "—", h.load_seconds ? `Loaded in ${fmt(h.load_seconds, 0)} s` : ""),
+    testTile("Adapters attached", fmt((h.adapters || []).length), esc((h.adapters || []).join(", ").replace(/__/g, "/")) || "None"),
+    testTile("Idle shutdown", s.state === "ready" ? (h.busy ? "Paused" : ago(idleLeft)) : "—", s.state === "ready" ? `${fmt(h.requests)} ${h.requests === 1 ? "request" : "requests"} served` : ""),
+  ].join("");
+  $("#tload").disabled = s.state !== "stopped";
+  $("#tunload").disabled = s.state === "stopped" || !!st.running;
+}
+
+async function startTest() {
+  let input;
+  try { input = JSON.parse($("#tin").value || "{}"); } catch (e) { $("#tmsg").innerHTML = `<span class="err">The input is not valid JSON: ${esc(e.message)}</span>`; return; }
+  const sampling = $("#tdec").value === "sample";
+  const body = {
+    model: $("#tmodel").value, task: $("#ttask").value, input,
+    max_new_tokens: Number($("#tmax").value) || 8192,
+    generation: sampling ? { do_sample: true, temperature: Number($("#ttemp").value), top_p: Number($("#ttopp").value), seed: Number($("#tseed").value) } : { do_sample: false },
+    source: T.sample ? { kind: "sample", dataset: $("#tds").value, id: T.sample.id } : { kind: $("#tsrc").value },
+  };
+  try {
+    const r = await post("/test/runs", body);
+    $("#tmsg").innerHTML = `<span class="muted">Test <span class="mono">${esc(r.test_id)}</span></span>`;
+    attach(r.test_id);
+  } catch (e) { $("#tmsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+
+function attach(id) {
+  T.run = id; T.since = 0; T.ticks = []; T.text = ""; T.last = { state: "Waiting" };
+  $("#tstream").textContent = "";
+  $("#tcheck").innerHTML = `<p class="muted">The check runs when the output is complete.</p>`;
+  $("#trun").disabled = true; $("#tstop").disabled = false;
+  renderLive();
+}
+
+async function pollRun() {
+  if (T.busy) return;
+  T.busy = true;
+  try {
+    const r = await api(`/test/runs/${T.run}?since=${T.since}`);
+    for (const ev of r.events) onEvent(ev);
+    T.since = r.next;
+    if (r.events.length) renderLive();
+    if (r.finished) { T.run = null; $("#trun").disabled = false; $("#tstop").disabled = true; refreshHistory(); refreshServer(); }
+  } catch (e) {
+    $("#tmsg").innerHTML = `<span class="err">${esc(e.message)}</span>`;
+    T.run = null; $("#trun").disabled = false; $("#tstop").disabled = true;
+  } finally { T.busy = false; }
+}
+
+function onEvent(ev) {
+  const L = T.last;
+  switch (ev.event) {
+    case "loading": L.state = ev.stage === "starting" ? "Starting the test server" : `Loading the model on GPU ${ev.gpu} (${ago(ev.elapsed)})`; break;
+    case "ready": L.state = "Model ready"; L.gpu = ev.gpu; break;
+    case "queued": L.state = "Queued"; break;
+    case "start": L.state = "Prefill"; L.prompt_tokens = ev.prompt_tokens; L.max_new = ev.max_new_tokens; break;
+    case "tick":
+      L.state = "Generating"; L.tokens = ev.tokens; L.ttft = ev.ttft; L.inst = ev.inst_tps; L.decode = ev.decode_tps; L.elapsed = ev.elapsed;
+      if (L.ttft) L.prefill = L.prompt_tokens / L.ttft;
+      T.text += ev.text || "";
+      if (ev.elapsed !== undefined) T.ticks.push([ev.elapsed, ev.inst_tps || 0, ev.decode_tps || null]);
+      break;
+    case "done":
+      L.state = ev.finish === "cancelled" ? "Stopped" : ev.finish === "length" ? "Stopped at the token limit" : "Complete";
+      Object.assign(L, { tokens: ev.completion_tokens, ttft: ev.ttft, decode: ev.decode_tps, prefill: ev.prefill_tps, elapsed: ev.seconds, prompt_tokens: ev.prompt_tokens, peak: ev.peak_mem_gib, finish: ev.finish });
+      T.text = ev.text || T.text;
+      break;
+    case "check": renderCheck(ev); break;
+    case "error": L.state = "Failed"; L.error = ev.error; break;
+    case "end": if (ev.status === "cancelled" && L.state !== "Failed") L.state = "Stopped"; break;
+  }
+}
+
+function renderLive() {
+  const L = T.last || {};
+  const st = L.state || "Idle";
+  const cls = st === "Complete" ? "succeeded" : st === "Failed" ? "failed" : st === "Idle" || st.startsWith("Stopped") ? "cancelled" : "running";
+  $("#tlive").innerHTML = [
+    testTile("Status", `<span class="badge st-${cls}" style="font-size:18px">${esc(st)}</span>`, L.error ? `<span class="err">${esc(L.error)}</span>` : L.gpu !== undefined ? `GPU ${fmt(L.gpu)}` : ""),
+    testTile("Time to first token", L.ttft ? `${fmt(L.ttft, 2)} s` : "—", L.prefill ? `Prefill ${fmt(L.prefill)} tok/s` : ""),
+    testTile("Output tokens", fmt(L.tokens), L.max_new ? `Limit ${fmt(L.max_new)}` : ""),
+    testTile("Speed now", L.inst !== undefined && st === "Generating" ? `${fmt(L.inst, 1)}` : "—", "Tokens per second, last second"),
+    testTile("Average decode", L.decode ? `${fmt(L.decode, 1)}` : "—", "Tokens per second after the first token"),
+    testTile("Prompt tokens", fmt(L.prompt_tokens), L.peak ? `Peak memory ${fmt(L.peak, 1)} GiB` : ""),
+    testTile("Elapsed", L.elapsed !== undefined ? `${fmt(L.elapsed, 1)} s` : "—", L.finish ? `Finish: ${esc(L.finish)}` : ""),
+  ].join("");
+  const pts = T.ticks;
+  lineChart($("#tchart"), [
+    { name: "Speed now", label: "Now", color: "var(--s3)", points: pts.map((p) => [p[0], p[1]]) },
+    { name: "Average decode", label: "Average", color: "var(--s1)", points: pts.filter((p) => p[2] !== null).map((p) => [p[0], p[2]]) },
+  ], { xLabel: "Seconds since the request", yLabel: "Tokens per second", height: 230 });
+  const pre = $("#tstream");
+  const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
+  pre.textContent = T.text;
+  if (atEnd) pre.scrollTop = pre.scrollHeight;
+}
+
+function typeOf(v) { return v === null ? "null" : Array.isArray(v) ? "array" : typeof v; }
+function sizeOf(v) {
+  const t = typeOf(v);
+  if (t === "string") return `${fmt([...v].length)} characters`;
+  if (t === "array") return `${fmt(v.length)} items`;
+  if (t === "object") return `${fmt(Object.keys(v).length)} fields`;
+  return "";
+}
+function preview(v) {
+  const t = typeOf(v);
+  if (t === "string") return v.length > 220 ? v.slice(0, 220) + "…" : v;
+  if (t === "array") {
+    const objs = v.filter((x) => typeOf(x) === "object");
+    if (objs.length) return `Fields: ${[...new Set(objs.flatMap((x) => Object.keys(x)))].slice(0, 12).join(", ")}`;
+    const s = JSON.stringify(v); return s.length > 220 ? s.slice(0, 220) + "…" : s;
+  }
+  if (t === "object") return `Fields: ${Object.keys(v).slice(0, 14).join(", ")}`;
+  return JSON.stringify(v);
+}
+
+function renderCheck(c) {
+  const rep = c.report || { ok: false, errors: [], warnings: [] };
+  const out = c.output;
+  const fields = out && typeof out === "object" ? Object.keys(out) : [];
+  const json = c.json_strict ? "Strict" : c.json_valid ? "Recovered" : "Invalid";
+  let html = `<div class="tiles">
+    ${testTile("JSON", `<span class="${c.json_strict ? "ok" : c.json_valid ? "" : "err"}">${json}</span>`, c.json_strict ? "The output is one JSON object" : c.json_valid ? "An object was extracted from surrounding text" : "No JSON object in the output")}
+    ${testTile("Cinema Validator", `<span class="${rep.ok ? "ok" : "err"}">${rep.ok ? "Pass" : "Fail"}</span>`, `${fmt(rep.errors.length)} errors · ${fmt(rep.warnings.length)} warnings`)}
+    ${testTile("Output fields", fmt(fields.length), `${fmt(c.output_chars)} characters`)}
+  </div>`;
+  if (rep.errors.length) html += `<h3 style="font-size:17px;margin:12px 0 6px">Errors</h3><ul>${rep.errors.map((e) => `<li class="err">${esc(e)}</li>`).join("")}</ul>`;
+  if (rep.warnings.length) html += `<h3 style="font-size:17px;margin:12px 0 6px">Warnings</h3><ul>${rep.warnings.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>`;
+  if (fields.length) {
+    const ref = T.reference && typeof T.reference === "object" ? T.reference : null;
+    html += `<h3 style="font-size:17px;margin:18px 0 6px">Output structure</h3><table><thead><tr><th>Field</th><th>Type</th><th class="num">Size</th><th>Value</th>${ref ? "<th>Reference</th>" : ""}</tr></thead><tbody>${fields.map((k) => `<tr><td class="mono">${esc(k)}</td><td>${typeOf(out[k])}</td><td class="num">${sizeOf(out[k])}</td><td><div>${esc(preview(out[k]))}</div>${typeOf(out[k]) === "object" || typeOf(out[k]) === "array" ? `<details><summary>View</summary><pre>${esc(JSON.stringify(out[k], null, 2))}</pre></details>` : ""}</td>${ref ? `<td>${k in ref ? `<span class="muted">${typeOf(ref[k])}, ${sizeOf(ref[k]) || "value"}</span>` : `<span class="muted">Not in the reference</span>`}</td>` : ""}</tr>`).join("")}</tbody></table>`;
+    if (ref) {
+      const missing = Object.keys(ref).filter((k) => !(k in out));
+      html += `<p class="${missing.length ? "err" : "muted"}" style="margin-top:10px">${missing.length ? `Fields of the reference output missing here: ${esc(missing.join(", "))}` : "Every field of the reference output is present."}</p>
+      <details><summary>Reference output (teacher demonstration)</summary><pre>${esc(JSON.stringify(ref, null, 2))}</pre></details>`;
+    }
+  }
+  if (c.rendered) html += `<h3 style="font-size:17px;margin:18px 0 6px">${esc(c.rendered.kind)}</h3>${c.rendered.error ? `<p class="err">${esc(c.rendered.error)}</p>` : `<pre>${esc(c.rendered.text)}</pre>`}${c.rendered.negative ? `<p class="muted">Negative prompt</p><pre>${esc(c.rendered.negative)}</pre>` : ""}`;
+  if (c.resolved) html += `<h3 style="font-size:17px;margin:18px 0 6px">Resolved selection</h3><pre>${esc(JSON.stringify(c.resolved, null, 2))}</pre>`;
+  if (out) html += `<details><summary>Complete output JSON</summary><pre>${esc(JSON.stringify(out, null, 2))}</pre></details>`;
+  $("#tcheck").innerHTML = html;
+  for (const t of $("#tcheck").querySelectorAll("table")) { const w = document.createElement("div"); w.className = "wrap"; t.replaceWith(w); w.append(t); }
+}
+
+async function refreshHistory() {
+  let h;
+  try { h = await api("/test/history?minutes=60"); } catch (e) { return; }
+  const s = h.series, n = s.t.length;
+  const recent = h.rows.filter((r) => r.decode_tps);
+  const avg = recent.slice(0, 10).reduce((a, r) => a + r.decode_tps, 0) / Math.max(1, Math.min(10, recent.length));
+  const hour = s.req.reduce((a, b) => a + b, 0);
+  $("#tthr").innerHTML = [
+    testTile("Output TPM", fmt(h.last_minute.out), "Output tokens in the last 60 s"),
+    testTile("Input TPM", fmt(h.last_minute.inp), "Prompt tokens in the last 60 s"),
+    testTile("Tests in the last hour", fmt(hour), `${fmt(h.last_minute.req)} in the last minute`),
+    testTile("Average decode speed", recent.length ? `${fmt(avg, 1)}` : "—", recent.length ? `Tokens per second, last ${fmt(Math.min(10, recent.length))} tests` : "No completed test"),
+  ].join("");
+  const mins = (i) => i - (n - 1);
+  lineChart($("#ttpmout"), [{ name: "Output tokens per minute", label: "Output", color: "var(--s1)", points: s.out.map((v, i) => [mins(i), v]) }], { xLabel: "Minutes before now", yLabel: "Output TPM", height: 220 });
+  lineChart($("#ttpmin"), [{ name: "Prompt tokens per minute", label: "Input", color: "var(--s3)", points: s.inp.map((v, i) => [mins(i), v]) }], { xLabel: "Minutes before now", yLabel: "Input TPM", height: 220 });
+  const yes = (v) => v === null || v === undefined ? "—" : v ? `<span class="ok">Yes</span>` : `<span class="err">No</span>`;
+  const label = (id) => { const m = (T.status?.models || []).find((x) => x.id === id); return m ? m.label : id; };
+  $("#thist").innerHTML = h.rows.length ? `<div class="wrap"><table><thead><tr><th>Test</th><th>Started (UTC)</th><th>Model</th><th>Task</th><th>Status</th><th class="num">GPU</th><th class="num">Prompt tokens</th><th class="num">Output tokens</th><th class="num">First token (s)</th><th class="num">Decode (tok/s)</th><th>Strict JSON</th><th>Validator</th><th class="num">Errors</th></tr></thead><tbody>${h.rows.map((r) => `<tr><td><button class="link mono" data-open="${esc(r.id)}">${esc(r.id)}</button></td><td class="mono">${esc(r.created)}</td><td>${esc(label(r.model))}</td><td>${esc(r.task)}</td><td>${badge(r.status)}</td><td class="num">${fmt(r.gpu)}</td><td class="num">${fmt(r.prompt_tokens)}</td><td class="num">${fmt(r.completion_tokens)}</td><td class="num">${fmt(r.ttft, 2)}</td><td class="num">${fmt(r.decode_tps, 1)}</td><td>${yes(r.json_strict)}</td><td>${r.validator_ok === null ? "—" : r.validator_ok ? `<span class="ok">Pass</span>` : `<span class="err">Fail</span>`}</td><td class="num">${fmt(r.errors)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="muted">No tests yet.</p>`;
+  for (const b of $("#thist").querySelectorAll("[data-open]")) b.onclick = () => openTest(b.dataset.open);
+}
+
+async function openTest(id) {
+  if (T.run) return;
+  const r = await api(`/test/runs/${id}`);
+  const rec = r.record;
+  T.ticks = [];
+  if (rec) {
+    T.text = rec.text || "";
+    T.last = { state: rec.status === "succeeded" ? "Complete" : rec.status === "failed" ? "Failed" : "Stopped", error: rec.error, tokens: rec.completion_tokens, ttft: rec.ttft, decode: rec.decode_tps, prefill: rec.prefill_tps, elapsed: rec.seconds, prompt_tokens: rec.prompt_tokens, finish: rec.finish, gpu: rec.gpu };
+    T.reference = null;
+    if (rec.request) { $("#tin").value = JSON.stringify(rec.request.input, null, 2); $("#ttask").value = rec.request.task; }
+    renderLive();
+    if (rec.check && Object.keys(rec.check).length) renderCheck(rec.check); else $("#tcheck").innerHTML = `<p class="muted">No check was recorded for this test.</p>`;
+  } else {
+    T.text = ""; T.last = {};
+    for (const ev of r.events) onEvent(ev);
+    renderLive();
+  }
+  $("#tmsg").innerHTML = `<span class="muted">Showing test <span class="mono">${esc(id)}</span></span>`;
+}
+
 pages.api = async () => {
   const rows = [
     ["GET", "/api/v1/health", "Service health check (no key required)"],
@@ -318,6 +696,14 @@ pages.api = async () => {
     ["POST", "/api/v1/compile/h3", "Render an H3PromptSchema object as six-section text; body {output}"],
     ["POST", "/api/v1/resolve/selection", "Resolve a C11 selection into weight, sampling and canvas values; body {selection, need}"],
     ["GET", "/api/v1/teacher/usage", "Teacher usage of the current service process"],
+    ["GET", "/api/v1/test", "Model test: test server state, testable models (base, final adapters, checkpoints) and settings"],
+    ["POST", "/api/v1/test/load", "Start the test server on a permitted GPU"],
+    ["POST", "/api/v1/test/unload", "Stop the test server and release its GPU"],
+    ["POST", "/api/v1/test/runs", "Start a test; body {model, task, input, messages, max_new_tokens, generation, source}; returns the test ID"],
+    ["GET", "/api/v1/test/runs/{id}", "Events of a test (loading, start, tick, done, check, end); parameter since. A finished test returns its record"],
+    ["POST", "/api/v1/test/runs/{id}/cancel", "Stop a running test"],
+    ["GET", "/api/v1/test/history", "Recent tests and per-minute input and output token counts; parameter minutes"],
+    ["GET", "/api/v1/test/samples", "Held-out samples for testing; parameters dataset, task, generator, level, index"],
   ];
   show(`<h1>API reference</h1><p class="sub">All endpoints return JSON. Every endpoint except the health check requires authentication, either with the header <code>Authorization: Bearer &lt;access key&gt;</code> or with the session cookie set at sign-in. Errors are returned as <code>{"error": "..."}</code> with the corresponding status code. Paths are relative to the console root, which for this console is <code>${esc(ROOT)}</code>.</p>
   <table><thead><tr><th>Method</th><th>Path</th><th>Description</th></tr></thead><tbody>${rows.map(([m, p, d]) => `<tr><td class="mono">${m}</td><td class="mono">${esc(p)}</td><td>${esc(d)}</td></tr>`).join("")}</tbody></table>
@@ -331,6 +717,7 @@ curl -s -X POST -H "Authorization: Bearer $FORGE_KEY" -H "Content-Type: applicat
 
 async function route() {
   clearInterval(timer);
+  const my = ++NAV;
   const h = location.hash.replace(/^#\/?/, "") || "overview";
   const [path, args] = h.split("?");
   const parts = path.split("/");
@@ -345,6 +732,7 @@ async function route() {
     else if (pages[parts[0]]) await pages[parts[0]](args);
     else await pages.overview();
   } catch (e) {
+    if (e.navigated || my !== NAV) return;
     show(`<h1>Unable to load this page</h1><p class="err">${esc(e.message)}</p>`);
   }
 }

@@ -11,6 +11,7 @@ use crate::builder::{default_quotas, BuildParams};
 use crate::db;
 use crate::gpu;
 use crate::jobs::{self, EvalParams, TrainParams};
+use crate::modeltest;
 use crate::state::Ctx;
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
@@ -83,6 +84,14 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/compile/h3", post(compile_h3))
         .route("/resolve/selection", post(resolve_selection))
         .route("/teacher/usage", get(teacher_usage))
+        .route("/test", get(test_status))
+        .route("/test/load", post(test_load))
+        .route("/test/unload", post(test_unload))
+        .route("/test/runs", post(test_begin))
+        .route("/test/runs/{id}", get(test_events))
+        .route("/test/runs/{id}/cancel", post(test_cancel))
+        .route("/test/history", get(test_history))
+        .route("/test/samples", get(test_samples))
         .layer(middleware::from_fn_with_state(ctx.clone(), auth));
     let pages = Router::new()
         .route("/", get(index))
@@ -451,6 +460,64 @@ async fn resolve_selection(State(ctx): S, Json(r): Json<ResolveReq>) -> Json<Val
 
 async fn teacher_usage(State(ctx): S) -> Json<Value> {
     Json(json!({"model": ctx.teacher.as_ref().map(|t| t.model().to_string()), "usage": ctx.teacher.as_ref().map(|t| t.usage.snapshot())}))
+}
+
+// ---------------------------------------------------------------- model test
+
+async fn test_status(State(ctx): S) -> Json<Value> {
+    Json(modeltest::status(&ctx).await)
+}
+
+async fn test_load(State(ctx): S) -> R<Json<Value>> {
+    let w = modeltest::start(&ctx).await.map_err(|e| ApiError(StatusCode::CONFLICT, e.to_string()))?;
+    Ok(Json(json!({"ok": true, "gpu": w.gpu, "cap_gib": w.cap_gib})))
+}
+
+async fn test_unload(State(ctx): S) -> Json<Value> {
+    Json(json!({"ok": true, "stopped": modeltest::stop(&ctx)}))
+}
+
+async fn test_begin(State(ctx): S, Json(r): Json<modeltest::TestReq>) -> R<Json<Value>> {
+    let id = modeltest::begin(ctx, r).map_err(|e| ApiError(if e.to_string().contains("still running") { StatusCode::CONFLICT } else { StatusCode::BAD_REQUEST }, e.to_string()))?;
+    Ok(Json(json!({"test_id": id})))
+}
+
+#[derive(Deserialize)]
+struct SinceQ {
+    since: Option<usize>,
+}
+
+async fn test_events(State(ctx): S, Path(id): Path<String>, Query(q): Query<SinceQ>) -> R<Json<Value>> {
+    Ok(Json(modeltest::events(&ctx, &id, q.since.unwrap_or(0)).map_err(|e| ApiError(StatusCode::NOT_FOUND, e.to_string()))?))
+}
+
+async fn test_cancel(Path(id): Path<String>) -> R<Json<Value>> {
+    modeltest::cancel(&id).map_err(|e| ApiError(StatusCode::NOT_FOUND, e.to_string()))?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct HistoryQ {
+    minutes: Option<u64>,
+}
+
+async fn test_history(State(ctx): S, Query(q): Query<HistoryQ>) -> R<Json<Value>> {
+    Ok(Json(modeltest::history(&ctx, q.minutes.unwrap_or(60))?))
+}
+
+#[derive(Deserialize)]
+struct TestSamplesQ {
+    dataset: String,
+    task: Option<String>,
+    generator: Option<String>,
+    level: Option<String>,
+    index: Option<usize>,
+}
+
+async fn test_samples(State(ctx): S, Query(q): Query<TestSamplesQ>) -> R<Json<Value>> {
+    let ne = |s: &Option<String>| s.as_deref().filter(|x| !x.is_empty()).map(str::to_string);
+    let (t, g, l) = (ne(&q.task), ne(&q.generator), ne(&q.level));
+    Ok(Json(modeltest::samples(&ctx, &q.dataset, t.as_deref(), g.as_deref(), l.as_deref(), q.index.unwrap_or(0)).await?))
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ mod db;
 mod gpu;
 mod jobs;
 mod migrate;
+mod modeltest;
 mod registry_build;
 mod state;
 mod teacher;
@@ -176,6 +177,7 @@ async fn serve(cfg: config::Config) -> Result<()> {
         cancels: Mutex::new(Default::default()),
     });
     jobs::recover(ctx.clone());
+    modeltest::recover(&ctx);
     let app = web::router(ctx);
     let lis = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!("cinema-forge listening on {listen}");
