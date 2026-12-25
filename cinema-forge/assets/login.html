@@ -1,18 +1,21 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en-GB">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cinema Forge 登录</title>
-<link rel="stylesheet" href="/assets/app.css">
+<meta name="robots" content="noindex">
+<title>Sign in · Cinema Forge</title>
+<link rel="preload" href="assets/fonts/cabin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/libre-caslon-condensed.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/app.css">
 </head>
 <body class="login">
-<form method="post" action="/login" class="card login-card">
+<form method="post" action="login" class="login-card">
   <h1>Cinema Forge</h1>
-  <p class="muted">Cinema-9B 训练控制台。请输入访问密钥。</p>
+  <p class="muted">Cinema-9B training console. Enter the access key to continue.</p>
   {{ERROR}}
-  <label>访问密钥<input type="password" name="key" autocomplete="current-password" autofocus required></label>
-  <button type="submit">登录</button>
+  <label>Access key<input type="password" name="key" autocomplete="current-password" autofocus required></label>
+  <button type="submit" class="go">Sign in</button>
 </form>
 </body>
 </html>

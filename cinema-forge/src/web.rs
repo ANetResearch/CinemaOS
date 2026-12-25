@@ -1,6 +1,11 @@
 //! HTTP surface: the web console (static single-page app) and the JSON API
 //! under /api/v1. Every route except /login, /api/v1/health and the static
 //! assets requires the access key, as a Bearer token or a session cookie.
+//!
+//! The console addresses its pages, assets, API calls and redirects relative
+//! to its root, and the session cookie carries no Path attribute, so the same
+//! server works at "/" and below a path prefix that a reverse proxy strips
+//! before forwarding.
 
 use crate::builder::{default_quotas, BuildParams};
 use crate::db;
@@ -9,7 +14,7 @@ use crate::jobs::{self, EvalParams, TrainParams};
 use crate::state::Ctx;
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -27,6 +32,10 @@ const INDEX: &str = include_str!("../assets/index.html");
 const APP_JS: &str = include_str!("../assets/app.js");
 const APP_CSS: &str = include_str!("../assets/app.css");
 const LOGIN: &str = include_str!("../assets/login.html");
+const FONT_CABIN: &[u8] = include_bytes!("../assets/fonts/cabin.woff2");
+const FONT_CASLON: &[u8] = include_bytes!("../assets/fonts/libre-caslon-condensed.woff2");
+const FONT_MONO: &[u8] = include_bytes!("../assets/fonts/dm-mono.woff2");
+const FONT_LICENSE: &str = include_str!("../assets/fonts/OFL.txt");
 
 pub struct ApiError(StatusCode, String);
 
@@ -84,6 +93,7 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/logout", post(logout))
         .route("/assets/app.js", get(|| async { ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8")], APP_JS) }))
         .route("/assets/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS) }))
+        .route("/assets/fonts/{name}", get(font))
         .route("/api/v1/health", get(|| async { Json(json!({"status": "ok", "service": "cinema-forge", "version": env!("CARGO_PKG_VERSION")})) }))
         .nest("/api/v1", api)
         .merge(pages)
@@ -118,12 +128,33 @@ async fn auth_page(State(ctx): S, req: Request, next: Next) -> Response {
     if authorized(&ctx, req.headers()) {
         next.run(req).await
     } else {
-        Redirect::to("/login").into_response()
+        Redirect::to(&format!("{}login", to_root(req.uri().path()))).into_response()
     }
 }
 
-async fn index() -> Html<&'static str> {
-    Html(INDEX)
+/// Relative reference from a request path to the console root: "./" for a
+/// path directly below the root, "../" repeated once per further level.
+/// Redirects and the page's base URL use it instead of absolute paths.
+fn to_root(path: &str) -> String {
+    match path.matches('/').count().saturating_sub(1) {
+        0 => "./".to_string(),
+        n => "../".repeat(n),
+    }
+}
+
+async fn index(uri: Uri) -> Html<String> {
+    Html(INDEX.replace("{{BASE}}", &to_root(uri.path())))
+}
+
+async fn font(Path(name): Path<String>) -> Response {
+    let (body, kind): (&'static [u8], &str) = match name.as_str() {
+        "cabin.woff2" => (FONT_CABIN, "font/woff2"),
+        "libre-caslon-condensed.woff2" => (FONT_CASLON, "font/woff2"),
+        "dm-mono.woff2" => (FONT_MONO, "font/woff2"),
+        "OFL.txt" => (FONT_LICENSE.as_bytes(), "text/plain; charset=utf-8"),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "public, max-age=604800")], body).into_response()
 }
 
 async fn login_page() -> Html<String> {
@@ -137,18 +168,20 @@ struct LoginForm {
 
 async fn login(State(ctx): S, Form(f): Form<LoginForm>) -> Response {
     if bool::from(f.key.trim().as_bytes().ct_eq(ctx.access_key.as_bytes())) {
-        let cookie = format!("forge_session={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000", ctx.session_token);
-        Response::builder().status(StatusCode::SEE_OTHER).header(header::LOCATION, "/").header(header::SET_COOKIE, cookie).body(Body::empty()).unwrap()
+        // No Path attribute: the cookie defaults to the directory of the
+        // sign-in URL, which is the console root with or without a prefix.
+        let cookie = format!("forge_session={}; HttpOnly; SameSite=Strict; Max-Age=2592000", ctx.session_token);
+        Response::builder().status(StatusCode::SEE_OTHER).header(header::LOCATION, "./").header(header::SET_COOKIE, cookie).body(Body::empty()).unwrap()
     } else {
-        Html(LOGIN.replace("{{ERROR}}", "<p class=\"error\">访问密钥不正确。</p>")).into_response()
+        Html(LOGIN.replace("{{ERROR}}", "<p class=\"error\">The access key is not valid.</p>")).into_response()
     }
 }
 
 async fn logout() -> Response {
     Response::builder()
         .status(StatusCode::SEE_OTHER)
-        .header(header::LOCATION, "/login")
-        .header(header::SET_COOKIE, "forge_session=; Path=/; Max-Age=0")
+        .header(header::LOCATION, "login")
+        .header(header::SET_COOKIE, "forge_session=; HttpOnly; SameSite=Strict; Max-Age=0")
         .body(Body::empty())
         .unwrap()
 }
@@ -418,4 +451,30 @@ async fn resolve_selection(State(ctx): S, Json(r): Json<ResolveReq>) -> Json<Val
 
 async fn teacher_usage(State(ctx): S) -> Json<Value> {
     Json(json!({"model": ctx.teacher.as_ref().map(|t| t.model().to_string()), "usage": ctx.teacher.as_ref().map(|t| t.usage.snapshot())}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_reference_to_root() {
+        assert_eq!(to_root("/"), "./");
+        assert_eq!(to_root("/login"), "./");
+        assert_eq!(to_root("/favicon.ico"), "./");
+        assert_eq!(to_root("/a/"), "../");
+        assert_eq!(to_root("/a/b"), "../");
+        assert_eq!(to_root("/a/b/c"), "../../");
+    }
+
+    #[test]
+    fn console_assets_use_relative_urls_and_english_text() {
+        for (name, text) in [("index.html", INDEX), ("login.html", LOGIN), ("app.js", APP_JS), ("app.css", APP_CSS)] {
+            assert!(!text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)), "{name} contains CJK text");
+            for attr in ["href=\"/", "src=\"/", "action=\"/", "url(/", "fetch(\"/", "href = \"/"] {
+                assert!(!text.contains(attr), "{name} contains an absolute URL ({attr})");
+            }
+        }
+        assert!(INDEX.contains("<base href=\"{{BASE}}\">"));
+    }
 }
