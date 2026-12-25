@@ -42,6 +42,7 @@ CinemaOS 是一套质量优先、算力密集、能够自主反复创作的离�
    topics/forge
    topics/usage
    topics/v01-record
+   topics/v02-record
    topics/experience
 
 .. toctree::

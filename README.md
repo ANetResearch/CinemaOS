@@ -15,7 +15,7 @@
   <b><a href="docs/index.rst">Documentation</a></b> |
   <b><a href="docs/topics/usage.rst">Using Cinema-9B</a></b> |
   <b><a href="docs/topics/forge.rst">Cinema Forge</a></b> |
-  <b><a href="docs/topics/v01-record.rst">Training records</a></b> |
+  <b><a href="docs/topics/v02-record.rst">Training records</a></b> |
   <b><a href="docs/roadmap.rst">Roadmap</a></b>
 </p>
 
@@ -29,7 +29,8 @@ An external large model acts as the director. **Cinema-9B**, a production-planni
 
 ## Latest news
 
-- **2026-12-25** Cinema-9B V0.2: 38,321 training samples across twelve tasks, including prompts from real production use. On 406 held-out prompts the validator pass rate rose from 73.9% to 96.6%. Cinema Forge gained a Model test page for trying any adapter or checkpoint.
+- **2026-12-25** Cinema-9B is served by the kLLM inference platform, with the base model resident and adapters selected per request. Forge evaluations now run through it: the same 751 prompts in about one tenth of the GPU time, with matching scores (V0.2: 96.7% against 96.0%).
+- **2026-12-25** Cinema-9B V0.2: 36,913 training samples across twelve tasks, including prompts from real production use. On 751 fixed held-out prompts the validator pass rate rose from 85.9% to 96.0%, and production planning from 41.7% to 91.7%. Cinema Forge gained a Model test page for trying any adapter or checkpoint.
 - **2026-12-24** Cinema-9B V0.1 trained and evaluated. Cinema Forge, the Rust training console, released.
 - **2026-12-24** Design documentation published: architecture, Cinema IR, cinematic grammar, the editing room, audio, the runtime and the Cinema-9B proposal.
 
@@ -45,20 +46,20 @@ CinemaOS is not designed for real-time generation or for requests that need only
 
 ## Key results
 
-Cinema-9B, 406 held-out prompts across all twelve tasks, greedy decoding, scored by Cinema Validator.
+Cinema-9B on a fixed set of 751 held-out prompts across all twelve tasks, greedy decoding, scored by Cinema Validator.
 
-| Metric | V0.1 | V0.2 (validation run) |
+| Metric | V0.1 | V0.2 |
 |:--|--:|--:|
-| Validator pass rate, all tasks | 73.9% | **96.6%** |
-| Valid JSON | 94.3% | **99.5%** |
-| Validation errors per output | 0.94 | **0.04** |
-| MiniMax H3 prompt engineering (C01), pass rate | 0.0% | **100%** |
-| Generic prompt engineering (C01), pass rate | 61.5% | **100%** |
-| Screenwriting (C02), pass rate | 70.6% | **94.1%** |
-| Production planning (C12), valid JSON | 63.5% | **100%** |
-| Production planning (C12), pass rate | 53.8% | **82.7%** |
+| Validator pass rate, all tasks | 85.9% | **96.0%** |
+| Valid JSON | 90.8% | **98.4%** |
+| Validation errors per output | 0.10 | **0.05** |
+| Prompt engineering from real production prompts (C01), pass rate | 75.0% | **97.5%** |
+| MiniMax H3 prompt engineering (C01), pass rate | 96.0% | **100%** |
+| Production planning (C12), valid JSON | 49.2% | **98.3%** |
+| Production planning (C12), pass rate | 41.7% | **91.7%** |
+| Model composition (C11), base model agrees with the teacher | 0.85 | **0.88** |
 
-The evaluation of the final V0.2 adapter on a larger held-out set (751 prompts) is in progress; this table will be updated with its results. The pass rate measures whether a recipe is complete, consistent and executable. It does not measure the cinematic quality of the finished film, which is assessed separately.
+Outputs that loop until the 12,288-token limit fell from 69 to 11 and remain the main failure, mostly in screenwriting (C02) and production planning (C12). The pass rate measures whether a recipe is complete, consistent and executable; it does not measure the cinematic quality of the finished film, which is assessed separately. Per-task results: **[V0.2 training record](docs/topics/v02-record.rst)**.
 
 ## What CinemaOS does
 
@@ -94,7 +95,7 @@ Most generative systems map one prompt to one clip. CinemaOS sits **above the ge
 | Cinema IR: validator, H3 renderer, deterministic resolution and compilation | Implemented |
 | Dataset builder: teacher demonstrations, repair, reverse construction, judging | Implemented |
 | Cinema Forge: web console and API for data, training, evaluation and model testing | Implemented |
-| Cinema-9B | V0.2 trained; final evaluation in progress |
+| Cinema-9B | V0.2 trained and evaluated |
 | Production pipeline (milestones M0–M5) | In progress |
 
 ## Cinema-9B
@@ -120,7 +121,7 @@ Cinema-9B is a planning model, not a chat model. Each request names one task and
 |:--|:--|
 | Base model | Qwen3.5-9B (Gated DeltaNet and full attention, 3:1), BF16 |
 | Adaptation | LoRA, rank 64, alpha 128, on the attention, linear-attention and MLP projections |
-| V0.2 data | 38,321 samples (36,913 train, 1,408 held out); teacher demonstrations with repair and judging |
+| V0.2 data | 36,913 training and 1,408 held-out samples; teacher demonstrations with repair and judging |
 | V0.2 training | Six GPUs, 1,230 steps; held-out loss 1.690 → 0.937 |
 | Context | Inputs up to about 19,000 tokens, outputs up to about 12,000 tokens |
 | Availability | Weights, adapters and checkpoints are not open source; authorization: hi@anet0.com |
@@ -188,7 +189,7 @@ reply = client.chat.completions.create(
 recipe = reply.choices[0].message.content   # one JSON object
 ```
 
-The result then goes through `cinema_ir::validate::validate`; C01, C11 and C12 outputs continue through the H3 renderer, `compile::resolve_selection` and the execution-graph compiler. Until the inference platform serves Cinema-9B, the same request runs through the Forge test API (`POST /api/v1/test/runs`). Cinema-9B itself is available by authorization only (hi@anet0.com). Request fields, task inputs, post-processing and deployment requirements are in **[Using Cinema-9B](docs/topics/usage.rst)**.
+The result then goes through `cinema_ir::validate::validate`; C01, C11 and C12 outputs continue through the H3 renderer, `compile::resolve_selection` and the execution-graph compiler. The kLLM inference platform serves Cinema-9B this way, with the base model resident and each adapter selected by `model`; Forge evaluations use it through the `[inference]` setting, and the Forge test API (`POST /api/v1/test/runs`) remains available for interactive tests. Cinema-9B itself is available by authorization only (hi@anet0.com). Request fields, task inputs, post-processing and deployment requirements are in **[Using Cinema-9B](docs/topics/usage.rst)**.
 
 ## Repository layout
 
@@ -217,7 +218,7 @@ sphinx-build -b html docs docs/_build/html
 | [Cinema-9B](docs/topics/cinema-9b.rst) and [Cinema IR](docs/topics/cinema-ir.rst) | Task protocol, validation and compilation |
 | [Using Cinema-9B](docs/topics/usage.rst) | Request format, task inputs, post-processing, deployment requirements |
 | [Cinema Forge](docs/topics/forge.rst) | Console, API, data, training, evaluation and model testing |
-| [V0.1 training record](docs/topics/v01-record.rst) | Data, configuration, evaluation and known limits |
+| [V0.2](docs/topics/v02-record.rst) and [V0.1](docs/topics/v01-record.rst) training records | Data, configuration, evaluation and known limits |
 | [Proposals](docs/proposal/index.rst) | The original CinemaOS and Cinema-9B design documents |
 
 ## Roadmap

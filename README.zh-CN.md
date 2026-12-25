@@ -15,7 +15,7 @@
   <b><a href="docs/index.rst">文档</a></b> |
   <b><a href="docs/topics/usage.rst">使用 Cinema-9B</a></b> |
   <b><a href="docs/topics/forge.rst">Cinema Forge</a></b> |
-  <b><a href="docs/topics/v01-record.rst">训练记录</a></b> |
+  <b><a href="docs/topics/v02-record.rst">训练记录</a></b> |
   <b><a href="docs/roadmap.rst">路线图</a></b>
 </p>
 
@@ -29,7 +29,8 @@
 
 ## 最新进展
 
-- **2026-12-25** Cinema-9B V0.2：十二项任务共 38,321 条训练样本，包含来自真实制作的提示词。在 406 条留出样本上，校验通过率由 73.9% 提升至 96.6%。Cinema Forge 新增 Model test 页面，可试用任意适配器与检查点。
+- **2026-12-25** 推理平台 kLLM 已支持 Cinema-9B：基座常驻，适配器按请求选择。Forge 的评测改经由 kLLM 执行：同样的 751 条提示，卡时约为原来的十分之一，结果一致（V0.2 通过率 96.7%，原方式 96.0%）。
+- **2026-12-25** Cinema-9B V0.2：十二项任务共 36,913 条训练样本，包含来自真实制作的提示词。在 751 条固定留出样本上，校验通过率由 85.9% 提升至 96.0%，制作规划由 41.7% 提升至 91.7%。Cinema Forge 新增 Model test 页面，可试用任意适配器与检查点。
 - **2026-12-24** Cinema-9B V0.1 完成训练与评测；Rust 训练控制台 Cinema Forge 发布。
 - **2026-12-24** 设计文档发布：总体架构、Cinema IR、电影语法、剪辑室、声音、运行时与 Cinema-9B 设计原文。
 
@@ -45,20 +46,20 @@ CinemaOS 不面向实时生成，也不面向只需要单个片段的请求；�
 
 ## 主要结果
 
-Cinema-9B，覆盖全部十二项任务的 406 条留出样本，贪心解码，由 Cinema Validator 评分。
+Cinema-9B，覆盖全部十二项任务的 751 条固定留出样本，贪心解码，由 Cinema Validator 评分。
 
-| 指标 | V0.1 | V0.2（验证训练） |
+| 指标 | V0.1 | V0.2 |
 |:--|--:|--:|
-| 校验通过率（全部任务） | 73.9% | **96.6%** |
-| JSON 有效率 | 94.3% | **99.5%** |
-| 每条输出的校验错误数 | 0.94 | **0.04** |
-| MiniMax H3 提示词工程（C01）通过率 | 0.0% | **100%** |
-| 通用提示词工程（C01）通过率 | 61.5% | **100%** |
-| 剧本写作（C02）通过率 | 70.6% | **94.1%** |
-| 制作规划（C12）JSON 有效率 | 63.5% | **100%** |
-| 制作规划（C12）通过率 | 53.8% | **82.7%** |
+| 校验通过率（全部任务） | 85.9% | **96.0%** |
+| JSON 有效率 | 90.8% | **98.4%** |
+| 每条输出的校验错误数 | 0.10 | **0.05** |
+| 基于真实专业提示词的提示词工程（C01）通过率 | 75.0% | **97.5%** |
+| MiniMax H3 提示词工程（C01）通过率 | 96.0% | **100%** |
+| 制作规划（C12）JSON 有效率 | 49.2% | **98.3%** |
+| 制作规划（C12）通过率 | 41.7% | **91.7%** |
+| 模型组合（C11）基础模型与教师一致率 | 0.85 | **0.88** |
 
-V0.2 最终适配器在更大留出集（751 条）上的评测正在进行，完成后更新本表。通过率衡量的是配方是否完整、一致、可执行，不衡量成片的电影质量；后者另行评估。
+生成到 12,288 个标记上限仍未闭合的输出由 69 条降至 11 条，仍是主要的失败类型，集中在剧本写作（C02）与制作规划（C12）。通过率衡量的是配方是否完整、一致、可执行，不衡量成片的电影质量；后者另行评估。各任务结果见 **[V0.2 训练记录](docs/topics/v02-record.rst)**。
 
 ## 工作方式
 
@@ -94,7 +95,7 @@ V0.2 最终适配器在更大留出集（751 条）上的评测正在进行，�
 | Cinema IR：校验器、H3 渲染、确定性解析与编译 | 已实现 |
 | 数据集构建：教师示范、修复、反向构造、评审 | 已实现 |
 | Cinema Forge：数据、训练、评测与模型试用的网页界面与接口 | 已实现 |
-| Cinema-9B | V0.2 已完成训练，最终评测进行中 |
+| Cinema-9B | V0.2 已完成训练与评测 |
 | 制作管线（里程碑 M0–M5） | 进行中 |
 
 ## Cinema-9B
@@ -120,7 +121,7 @@ Cinema-9B 是制作规划模型，不是对话模型。每次请求指定一项�
 |:--|:--|
 | 基座 | Qwen3.5-9B（Gated DeltaNet 与全注意力按 3:1 交替），BF16 |
 | 适配方式 | LoRA，秩 64，alpha 128，作用于注意力、线性注意力与 MLP 投影 |
-| V0.2 数据 | 38,321 条样本（训练 36,913 条，留出 1,408 条）；教师示范，经修复与评审 |
+| V0.2 数据 | 训练 36,913 条，留出 1,408 条；教师示范，经修复与评审 |
 | V0.2 训练 | 六张计算卡，1,230 步；留出集损失 1.690 → 0.937 |
 | 上下文 | 输入最长约 19,000 个标记，输出最长约 12,000 个标记 |
 | 获取方式 | 权重、适配器与检查点不开源；授权联系 hi@anet0.com |
@@ -188,7 +189,7 @@ reply = client.chat.completions.create(
 recipe = reply.choices[0].message.content   # one JSON object
 ```
 
-结果随后经过 `cinema_ir::validate::validate`；C01、C11 与 C12 的输出再分别经过 H3 渲染、`compile::resolve_selection` 与执行图编译。推理平台提供 Cinema-9B 之前，同样的请求可以通过 Forge 的测试接口（`POST /api/v1/test/runs`）执行。Cinema-9B 本身仅经授权提供（hi@anet0.com）。请求字段、任务输入、后续处理与部署规格见 **[使用 Cinema-9B](docs/topics/usage.rst)**。
+结果随后经过 `cinema_ir::validate::validate`；C01、C11 与 C12 的输出再分别经过 H3 渲染、`compile::resolve_selection` 与执行图编译。推理平台 kLLM 以这种方式提供 Cinema-9B：基座常驻，适配器由 `model` 字段选择；Forge 的评测通过 `[inference]` 配置使用它，Forge 的测试接口（`POST /api/v1/test/runs`）仍可用于交互试用。Cinema-9B 本身仅经授权提供（hi@anet0.com）。请求字段、任务输入、后续处理与部署规格见 **[使用 Cinema-9B](docs/topics/usage.rst)**。
 
 ## 仓库结构
 
@@ -217,7 +218,7 @@ sphinx-build -b html docs docs/_build/html
 | [Cinema-9B](docs/topics/cinema-9b.rst) 与 [Cinema IR](docs/topics/cinema-ir.rst) | 任务协议、校验与编译 |
 | [使用 Cinema-9B](docs/topics/usage.rst) | 请求格式、任务输入、后续处理与部署规格 |
 | [Cinema Forge](docs/topics/forge.rst) | 控制台、接口、数据、训练、评测与模型试用 |
-| [V0.1 训练记录](docs/topics/v01-record.rst) | 数据、配置、评测与已知局限 |
+| [V0.2](docs/topics/v02-record.rst) 与 [V0.1](docs/topics/v01-record.rst) 训练记录 | 数据、配置、评测与已知局限 |
 | [设计原文](docs/proposal/index.rst) | CinemaOS 与 Cinema-9B 的原始设计文档 |
 
 ## 路线图

@@ -169,7 +169,7 @@ H3 文本格式的输出为 ``{"target_model": "minimax-h3/ref2va", "format": "t
 当前的使用方式
 --------------
 
-Cinema-9B 目前在 Cinema Forge 中使用：评测任务批量生成并评分（见 :doc:`forge` 的“评测”），Model test 页供人工试用（见 :doc:`forge` 的“模型试用”）。CinemaOS 的编排层通过推理平台的接口调用 Cinema-9B；平台端点就绪后，编排层与 Model test 页使用同一端点，CinemaOS 自身不加载模型。
+推理平台 kLLM 已支持 Cinema-9B：基座常驻，多个适配器按请求的 ``model`` 字段选择，接口与 OpenAI 兼容。Cinema Forge 的评测任务经由该接口批量生成并评分（配置 ``[inference]``\ ，见 :doc:`forge` 的“评测”）；Model test 页供人工试用，目前仍使用控制台自带的测试服务（见 :doc:`forge` 的“模型试用”）。CinemaOS 的编排层同样通过推理平台的接口调用 Cinema-9B，自身不加载模型。
 
 在 Model test 页试用：
 
@@ -234,4 +234,4 @@ Cinema-9B 目前在 Cinema Forge 中使用：评测任务批量生成并评分�
 参考实现
 --------
 
-Forge 的评测与 Model test 目前使用 Hugging Face transformers 的 ``generate()`` 加 PEFT（transformers 5.27、PEFT 0.22、PyTorch 2.14，BF16，SDPA 注意力，线性注意力使用 flash-linear-attention 内核）。该实现没有 CUDA Graph、分页 KV 缓存与连续批处理，一次只处理一个请求；在与训练任务共用一张 96 GB 显卡时，单条请求的解码速度约为每秒 17–18 个标记。这一数字只用于功能验证，不代表模型在推理平台上的速度。
+Forge 的 Model test 与本地评测方式（``backend: "local"``\ ）使用 Hugging Face transformers 的 ``generate()`` 加 PEFT（transformers 5.27、PEFT 0.22、PyTorch 2.14，BF16，SDPA 注意力，线性注意力使用 flash-linear-attention 内核）。该实现没有 CUDA Graph、分页 KV 缓存与连续批处理，一次只处理一个请求；在与训练任务共用一张 96 GB 显卡时，单条请求的解码速度约为每秒 17–18 个标记。这一数字只用于功能验证，不代表模型在推理平台上的速度。经由 kLLM 时，同一组 751 条评测提示的卡时约为本地方式的十分之一，评分结果一致，见 :doc:`v02-record` 的“推理方式对比”。
