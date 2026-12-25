@@ -1,0 +1,11 @@
+# Python environment for Cinema-9B training, evaluation and the Forge test
+# server. Versions are those of the reference environment (CUDA 13.0 build of
+# PyTorch). Install PyTorch from the index that matches the local CUDA driver.
+torch==2.14.1
+transformers==5.27.1
+peft==0.22.0
+accelerate==1.16.0
+flash-linear-attention==0.6.2
+safetensors==0.8.0
+einops==0.8.2
+numpy==2.5.5

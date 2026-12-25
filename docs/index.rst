@@ -40,6 +40,7 @@ CinemaOS 是一套质量优先、算力密集、能够自主反复创作的离�
    topics/policy
    topics/datasets
    topics/forge
+   topics/usage
    topics/v01-record
    topics/experience
 

@@ -1,42 +1,250 @@
+<p align="center">
+  <img src="docs/_static/readme/banner.jpg" alt="CinemaOS: virtual cameras covering a single scene, followed by an edit timeline and the finished film strip" width="100%" />
+</p>
+
+<p align="center">
+  <a href="docs/topics/cinema-9b.rst"><img src="https://img.shields.io/badge/Cinema--9B-V0.2-0b1f3a" alt="Cinema-9B V0.2" /></a>
+  <a href="docs/topics/cinema-ir.rst"><img src="https://img.shields.io/badge/protocol-cinema9b%2Fv0.2-0b1f3a" alt="Protocol cinema9b/v0.2" /></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2021-0b1f3a?logo=rust" alt="Rust 2021" /></a>
+  <a href="cinema-model/requirements.txt"><img src="https://img.shields.io/badge/PyTorch-2.14-0b1f3a?logo=pytorch" alt="PyTorch 2.14" /></a>
+  <a href="docs/index.rst"><img src="https://img.shields.io/badge/docs-Sphinx-0b1f3a" alt="Documentation" /></a>
+</p>
+
+<p align="center">
+  <b><a href="docs/index.rst">Documentation</a></b> |
+  <b><a href="docs/topics/usage.rst">Using Cinema-9B</a></b> |
+  <b><a href="docs/topics/forge.rst">Cinema Forge</a></b> |
+  <b><a href="docs/topics/v01-record.rst">Training records</a></b> |
+  <b><a href="docs/roadmap.rst">Roadmap</a></b>
+</p>
+
+<p align="right"><strong>English</strong> | <a href="./README.zh-CN.md" hreflang="zh-CN">简体中文</a></p>
+
 # CinemaOS
 
-CinemaOS 是一套质量优先、算力密集、能够自主反复创作的离线 AI 电影制作系统。它不训练更大的视频模型，而是像电影摄制组那样指挥现有的生成模型工作：
+**The open-source production system for autonomous filmmaking.** CinemaOS does not train a larger video model. It directs the generative models that already exist (video, image, music and speech) the way a film crew works: it develops the script and assets, covers every narrative event with several camera setups and several takes, logs the dailies with a vision-language model, cuts to the structure of the music, detects gaps and orders reshoots, and finishes picture and sound.
 
-- 推敲剧本与资产；
-- 为每个叙事事件安排多个虚拟机位、多条 Take；
-- 标注样片，按音乐结构剪辑；
-- 发现缺口时要求补拍；
-- 完成画面与声音的后期。
+An external large model acts as the director. **Cinema-9B**, a production-planning model built on Qwen3.5-9B, acts as cinematographer, technical director, storyboard artist, editorial adviser and generative-model expert. It turns each request into a structured, validated production recipe. Every decision is recorded, and Cinema-9B is trained continually on those records.
 
-外部大模型担任总导演；多模态制作规划模型 Cinema-9B（基于 Qwen3.5-9B）担任摄影指导、技术导演、分镜师、剪辑顾问与生成模型专家，为各类生成模型与 LoRA 产出可执行的制作配方。每一次制作决策都被记录下来，Cinema-9B 从这些记录中持续学习。
+## Latest news
 
-> **状态：** 设计阶段。仓库目前包含设计文档，实现按 `docs/roadmap.rst` 中的里程碑推进。
+- **2026-12-25** Cinema-9B V0.2: 38,321 training samples across twelve tasks, including prompts from real production use. On 406 held-out prompts the validator pass rate rose from 73.9% to 96.6%. Cinema Forge gained a Model test page for trying any adapter or checkpoint.
+- **2026-12-24** Cinema-9B V0.1 trained and evaluated. Cinema Forge, the Rust training console, released.
+- **2026-12-24** Design documentation published: architecture, Cinema IR, cinematic grammar, the editing room, audio, the runtime and the Cinema-9B proposal.
 
-## 设计原则
+## When to use CinemaOS
 
-- **Prompt → Production → Film**：一个叙事事件产出多个机位与多条素材，进入银幕的画面由剪辑决定，而不是由生成模型决定。
-- **三条时间轴**：故事、制作、剪辑三条时间轴相互独立；素材不可变，每一版剪辑都有版本。
-- **可执行的电影语法**：正反打、反应剪辑、动作剪辑、J-cut、L-cut 等剪辑语法以适用条件、素材需求与剪辑点规则的形式编码。
-- **音频驱动剪辑**：Music Map 与多维能量曲线决定剪辑密度与剪辑点，允许有意的反向耦合。
-- **推理经由平台**：全部推理与模型挂载由 kLLM 推理平台的接口提供；CinemaOS 按制作阶段提交需求预告与任务，使模型切换尽可能少，自身不加载模型、不管理 GPU。
-- **中间表示**：Cinema IR 是与生成模型无关的制作协议；各模型家族的编译器把它转换为提示词、参考与工作流，校验器在执行前做确定性检查。
-- **从制作中学习**：第一代 Cinema-9B 以 SFT 与结构化生成承担全部能力，同时记录真实执行结果；此后以 Production Heads 学习模型选型、LoRA 组合、权重与参数，并持续增量训练。
+- You want to produce a film through a production process, not to generate isolated clips.
+- You need several camera setups and takes for each event, followed by systematic review of the footage.
+- You want one production protocol across many model families and LoRA adapters.
+- You need traceable decisions, immutable footage and versioned cuts.
+- You are prepared to spend substantial offline compute where quality takes precedence over speed.
 
-## 文档
+CinemaOS is not designed for real-time generation or for requests that need only a single clip; a generative model used directly is the better tool there.
 
-文档使用 Sphinx 与 Read the Docs 主题编写：
+## Key results
+
+Cinema-9B, 406 held-out prompts across all twelve tasks, greedy decoding, scored by Cinema Validator.
+
+| Metric | V0.1 | V0.2 (validation run) |
+|:--|--:|--:|
+| Validator pass rate, all tasks | 73.9% | **96.6%** |
+| Valid JSON | 94.3% | **99.5%** |
+| Validation errors per output | 0.94 | **0.04** |
+| MiniMax H3 prompt engineering (C01), pass rate | 0.0% | **100%** |
+| Generic prompt engineering (C01), pass rate | 61.5% | **100%** |
+| Screenwriting (C02), pass rate | 70.6% | **94.1%** |
+| Production planning (C12), valid JSON | 63.5% | **100%** |
+| Production planning (C12), pass rate | 53.8% | **82.7%** |
+
+The evaluation of the final V0.2 adapter on a larger held-out set (751 prompts) is in progress; this table will be updated with its results. The pass rate measures whether a recipe is complete, consistent and executable. It does not measure the cinematic quality of the finished film, which is assessed separately.
+
+## What CinemaOS does
+
+Most generative systems map one prompt to one clip. CinemaOS sits **above the generative models**: it plans coverage, generates many takes, lets the edit decide what reaches the screen and returns to production when the edit finds a gap.
+
+<p align="center">
+  <img src="docs/_static/readme/coverage.jpg" alt="One brief becomes a grid of camera angles; selected takes are cut to the music" width="90%" />
+</p>
+
+```mermaid
+flowchart LR
+    B[Brief] --> D["Director<br/>(external LLM)"]
+    D -- task requests --> C["Cinema-9B<br/>production planning"]
+    C -- JSON --> V[Cinema Validator]
+    V --> IR[Cinema IR]
+    IR --> K[Family compilers]
+    K -- "prompts, references,<br/>workflows" --> P[Inference platform API]
+    P --> G["Video, image, music<br/>and speech models"]
+    G --> S["Footage store<br/>(immutable)"]
+    S --> L[VLM logging]
+    L --> E["Editing room<br/>(grammar + music map)"]
+    E -- gaps and reshoots --> D
+    E --> F["Finishing<br/>(picture + sound)"]
+    S -. production records .-> X[Experience store]
+    X -. continual training .-> C
+```
+
+**[Architecture in detail →](docs/intro/architecture.rst)**
+
+### Core capabilities
+
+| Capability | What it does | Why it matters |
+|:--|:--|:--|
+| [**Production planning**](docs/topics/cinema-9b.rst) | Cinema-9B turns directorial requests into validated production recipes across twelve tasks | Separates creative intent from the technical demands of each model and LoRA |
+| [**Cinema IR**](docs/topics/cinema-ir.rst) | A model-agnostic production protocol; per-family compilers produce prompts, references and workflows | Production logic stays independent of any single model family |
+| [**Coverage and dailies**](docs/topics/coverage.rst) | Plans setups and takes per event; a VLM logs usable ranges, actions and defects | The edit has real alternatives, and gaps become reshoot orders |
+| [**Three timelines**](docs/topics/timelines.rst) | Story, production and editorial timelines are independent; footage is immutable; every cut is versioned | Revisions never destroy source material or earlier cuts |
+| [**Executable cinematic grammar**](docs/topics/cinematic-grammar.rst) | Shot/reverse-shot, reaction cuts, match on action, J-cuts and L-cuts as rules with conditions and cut points | Editing decisions follow established film language |
+| [**Music-driven editing**](docs/topics/musicmap.rst) | A music map and multi-dimensional energy curves set cut density and cut points | Picture and sound are built as one structure |
+| [**Cinema Forge**](docs/topics/forge.rst) | Builds datasets with a teacher model, trains LoRA on several GPUs, evaluates checkpoints and tests them interactively | Every model version is reproducible and measured |
+
+### Status
+
+| Component | State |
+|:--|:--|
+| Design: architecture, protocol, grammar, editing, audio, runtime | Complete |
+| Cinema IR: validator, H3 renderer, deterministic resolution and compilation | Implemented |
+| Dataset builder: teacher demonstrations, repair, reverse construction, judging | Implemented |
+| Cinema Forge: web console and API for data, training, evaluation and model testing | Implemented |
+| Cinema-9B | V0.2 trained; final evaluation in progress |
+| Production pipeline (milestones M0–M5) | In progress |
+
+## Cinema-9B
+
+Cinema-9B is a planning model, not a chat model. Each request names one task and carries one JSON input; the model answers with one JSON object, which is validated and compiled before anything is generated.
+
+| | Task | Output |
+|:--|:--|:--|
+| C01 | Prompt Engineering | Prompts in each family's dialect, including the six-part MiniMax H3 format |
+| C02 | Screenwriting | Scene script: action, dialogue and pacing |
+| C03 | Storyboarding | Shot sequence with sizes, angles and durations |
+| C04 | Visual Composition | Subject placement, eyelines, depth and balance |
+| C05 | Blocking | Positions, paths, eyeline targets and timing |
+| C06 | Cinematography | Lenses, focal lengths, camera movement and lighting |
+| C07 | Continuity | Wardrobe, props, screen direction and light across shots |
+| C08 | Editorial Planning | Cut points, transitions and rhythm |
+| C09 | Audio Direction | Dialogue, Foley, ambience and music |
+| C10 | Director Review | Issues and revision notes |
+| C11 | Model Composition | Base model, mode and LoRA set chosen from candidates, with reasons for rejections |
+| C12 | Production Planning | Complete plan of stages, shots and recipes, compiled into an execution graph |
+
+| | |
+|:--|:--|
+| Base model | Qwen3.5-9B (Gated DeltaNet and full attention, 3:1), BF16 |
+| Adaptation | LoRA, rank 64, alpha 128, on the attention, linear-attention and MLP projections |
+| V0.2 data | 38,321 samples (36,913 train, 1,408 held out); teacher demonstrations with repair and judging |
+| V0.2 training | Six GPUs, 1,230 steps; held-out loss 1.690 → 0.937 |
+| Context | Inputs up to about 19,000 tokens, outputs up to about 12,000 tokens |
+
+## Quick start
+
+### 1. Build Cinema Forge
+
+```sh
+git clone https://github.com/ANetResearch/CinemaOS.git
+cd CinemaOS
+cargo build --release -p cinema-forge
+```
+
+### 2. Prepare the Python environment
+
+Training, evaluation and the test server run as Python subprocesses of Forge.
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r cinema-model/requirements.txt
+```
+
+### 3. Configure and start
+
+```sh
+cp deploy/forge.example.toml forge.toml
+# Edit data_dir, python, base_model, the GPU list and the teacher endpoint.
+# Keys go in the secrets file (mode 0600), never in forge.toml:
+#   FORGE_ACCESS_KEY=...   TEACHER_API_KEY=...
+
+./target/release/cinema-forge --config forge.toml scan       # list local base models
+./target/release/cinema-forge --config forge.toml registry   # build the model and LoRA registry
+./target/release/cinema-forge --config forge.toml serve      # console and API on port 28100
+```
+
+The console covers the registry, datasets, training, evaluation and model testing; every page has an equivalent endpoint under `/api/v1`.
+
+### 4. Try a model
+
+Open **Model test**, choose the base model, an adapter or a checkpoint, and run a held-out sample or compose a request. The page streams the output and reports time to first token, decode speed and tokens per minute, then checks the result: JSON parsing, validator errors and warnings, field structure and the rendered prompt.
+
+<p align="center">
+  <img src="docs/_static/readme/forge-model-test.png" alt="Cinema Forge Model test page: a composed MiniMax H3 request, live speed and the streamed output" width="90%" />
+</p>
+
+## Calling Cinema-9B
+
+A request is two messages: the fixed system prompt (`cinema_ir::SYSTEM_PROMPT`) and a user message built by `cinema_ir::user_message(task, &input)`. Served through an OpenAI-compatible endpoint:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://<inference-platform>/v1", api_key="<key>")
+reply = client.chat.completions.create(
+    model="cinema9b-v0.2",
+    messages=[
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_message("C01", request)},
+    ],
+    temperature=0,
+    max_tokens=12000,
+    extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+)
+recipe = reply.choices[0].message.content   # one JSON object
+```
+
+The result then goes through `cinema_ir::validate::validate`; C01, C11 and C12 outputs continue through the H3 renderer, `compile::resolve_selection` and the execution-graph compiler. Until the inference platform serves Cinema-9B, the same request runs through the Forge test API (`POST /api/v1/test/runs`). Request fields, task inputs, post-processing and deployment requirements are in **[Using Cinema-9B](docs/topics/usage.rst)**.
+
+## Repository layout
+
+| Path | Contents |
+|:--|:--|
+| [`cinema-ir/`](cinema-ir) | Rust library: protocol types, Cinema Validator, H3 renderer, deterministic resolution and compilation |
+| [`cinema-forge/`](cinema-forge) | Rust service: web console and API, dataset builder, job scheduling, evaluation, model testing |
+| [`cinema-model/`](cinema-model) | Python: LoRA supervised fine-tuning, batch generation, test server |
+| [`cinema-datasets/`](cinema-datasets) | Teacher templates for C01–C12 and seed vocabularies |
+| [`cinema-registry/`](cinema-registry) | Model family descriptors and registry rules |
+| [`deploy/`](deploy) | Example configuration |
+| [`docs/`](docs) | Sphinx documentation and the original proposals |
+
+## Documentation
+
+The documentation is written in Chinese with Sphinx and the Read the Docs theme.
 
 ```sh
 pip install -r docs/requirements.txt
 sphinx-build -b html docs docs/_build/html
 ```
 
-设计原文保存在 `docs/proposal/`。
+| Start here | |
+|:--|:--|
+| [Overview](docs/intro/overview.rst) and [architecture](docs/intro/architecture.rst) | What CinemaOS is and how the parts connect |
+| [Cinema-9B](docs/topics/cinema-9b.rst) and [Cinema IR](docs/topics/cinema-ir.rst) | Task protocol, validation and compilation |
+| [Using Cinema-9B](docs/topics/usage.rst) | Request format, task inputs, post-processing, deployment requirements |
+| [Cinema Forge](docs/topics/forge.rst) | Console, API, data, training, evaluation and model testing |
+| [V0.1 training record](docs/topics/v01-record.rst) | Data, configuration, evaluation and known limits |
+| [Proposals](docs/proposal/index.rst) | The original CinemaOS and Cinema-9B design documents |
 
-## 仓库结构
+## Roadmap
 
-| 路径 | 内容 |
-| --- | --- |
-| `docs/` | 设计文档（Sphinx） |
-| `docs/proposal/` | 设计原文与项目发起人的补充要求 |
-| `cinema-*/` | 各功能包（规划中，见 `docs/reference/code-layout.rst`） |
+| Track | Path |
+|:--|:--|
+| Production system | M0 infrastructure → M1 development and previs → M2 shooting and dailies → M3 editing room → M4 finishing → M5 experience and policy |
+| Cinema-9B | Supervised fine-tuning (current) → production heads → composition learning → joint policy training → continual learning |
+
+The first-generation acceptance task is a fully automated 60–90 second short film, from brief to delivery package. Details: **[Roadmap](docs/roadmap.rst)**.
+
+## Contributing
+
+Issues and pull requests are welcome. For design changes, start from the relevant chapter under [`docs/`](docs) and the original [proposals](docs/proposal/index.rst), and describe the change against them.
+
+## Acknowledgements
+
+CinemaOS builds on [Qwen3.5](https://github.com/QwenLM), [PyTorch](https://pytorch.org), [Transformers](https://github.com/huggingface/transformers), [PEFT](https://github.com/huggingface/peft), [flash-linear-attention](https://github.com/fla-org/flash-linear-attention) and [axum](https://github.com/tokio-rs/axum).
