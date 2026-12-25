@@ -67,23 +67,9 @@ V0.2 最终适配器在更大留出集（751 条）上的评测正在进行，�
   <img src="docs/_static/readme/coverage.jpg" alt="一份简报展开为多个机位的画面，选中的素材按音乐剪辑" width="90%" />
 </p>
 
-```mermaid
-flowchart LR
-    B[创作简报] --> D["总导演<br/>（外部大模型）"]
-    D -- 任务请求 --> C["Cinema-9B<br/>制作规划"]
-    C -- JSON --> V[Cinema Validator]
-    V --> IR[Cinema IR]
-    IR --> K[家族编译器]
-    K -- "提示词、参考、<br/>工作流" --> P[推理平台接口]
-    P --> G["视频、图像、音乐<br/>与语音模型"]
-    G --> S["素材库<br/>（不可变）"]
-    S --> L[VLM 标注]
-    L --> E["剪辑室<br/>（电影语法 + Music Map）"]
-    E -- 缺口与补拍 --> D
-    E --> F["后期<br/>（画面 + 声音）"]
-    S -. 制作记录 .-> X[经验库]
-    X -. 持续训练 .-> C
-```
+<p align="center">
+  <img src="docs/_static/readme/architecture.zh-CN.svg" alt="CinemaOS 总体架构：规划、制作、剪辑与学习的闭环" width="100%" />
+</p>
 
 **[总体架构 →](docs/intro/architecture.rst)**
 
@@ -129,7 +115,7 @@ Cinema-9B 是制作规划模型，不是对话模型。每次请求指定一项�
 | C11 | Model Composition | 从候选集合中选择基础模型、模式与 LoRA 组合，并说明拒绝理由 |
 | C12 | Production Planning | 由阶段、镜头与配方组成的完整制作计划，编译为执行图 |
 
-| | |
+| 项目 | 内容 |
 |:--|:--|
 | 基座 | Qwen3.5-9B（Gated DeltaNet 与全注意力按 3:1 交替），BF16 |
 | 适配方式 | LoRA，秩 64，alpha 128，作用于注意力、线性注意力与 MLP 投影 |

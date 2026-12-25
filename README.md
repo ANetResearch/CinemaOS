@@ -67,23 +67,9 @@ Most generative systems map one prompt to one clip. CinemaOS sits **above the ge
   <img src="docs/_static/readme/coverage.jpg" alt="One brief becomes a grid of camera angles; selected takes are cut to the music" width="90%" />
 </p>
 
-```mermaid
-flowchart LR
-    B[Brief] --> D["Director<br/>(external LLM)"]
-    D -- task requests --> C["Cinema-9B<br/>production planning"]
-    C -- JSON --> V[Cinema Validator]
-    V --> IR[Cinema IR]
-    IR --> K[Family compilers]
-    K -- "prompts, references,<br/>workflows" --> P[Inference platform API]
-    P --> G["Video, image, music<br/>and speech models"]
-    G --> S["Footage store<br/>(immutable)"]
-    S --> L[VLM logging]
-    L --> E["Editing room<br/>(grammar + music map)"]
-    E -- gaps and reshoots --> D
-    E --> F["Finishing<br/>(picture + sound)"]
-    S -. production records .-> X[Experience store]
-    X -. continual training .-> C
-```
+<p align="center">
+  <img src="docs/_static/readme/architecture.svg" alt="CinemaOS architecture: planning, production, and the editing and learning loop" width="100%" />
+</p>
 
 **[Architecture in detail →](docs/intro/architecture.rst)**
 
@@ -129,7 +115,7 @@ Cinema-9B is a planning model, not a chat model. Each request names one task and
 | C11 | Model Composition | Base model, mode and LoRA set chosen from candidates, with reasons for rejections |
 | C12 | Production Planning | Complete plan of stages, shots and recipes, compiled into an execution graph |
 
-| | |
+| Specification | Value |
 |:--|:--|
 | Base model | Qwen3.5-9B (Gated DeltaNet and full attention, 3:1), BF16 |
 | Adaptation | LoRA, rank 64, alpha 128, on the attention, linear-attention and MLP projections |
