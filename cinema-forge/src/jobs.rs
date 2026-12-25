@@ -547,7 +547,16 @@ fn lora_ids(v: &Value) -> HashSet<String> {
 }
 
 /// Score generated outputs with the Cinema Validator and compare with the teacher.
+/// Scores an evaluation. A panic in a validator or renderer fails the job instead of leaving it
+/// running.
 pub fn score_eval(ctx: &Ctx, id: &str, ds_id: &str, out: &Path) -> Result<()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| score_eval_inner(ctx, id, ds_id, out))).unwrap_or_else(|p| {
+        let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+        Err(anyhow!("scoring failed: {why}"))
+    })
+}
+
+fn score_eval_inner(ctx: &Ctx, id: &str, ds_id: &str, out: &Path) -> Result<()> {
     let ds = dataset_dir(ctx, ds_id)?;
     let reg = ctx.registry();
     let mut refs: HashMap<String, Value> = HashMap::new();

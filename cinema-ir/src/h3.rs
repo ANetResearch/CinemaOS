@@ -51,10 +51,10 @@ fn cont(x: &str) -> String {
 
 fn strip_label<'a>(x: &'a str, label: &str) -> &'a str {
     let t = x.trim();
-    if t.len() >= label.len() && t[..label.len()].eq_ignore_ascii_case(label) {
-        t[label.len()..].trim_start_matches([':', ' '])
-    } else {
-        t
+    // `get` declines a cut inside a multi-byte character (such text cannot start with the label).
+    match t.get(..label.len()) {
+        Some(head) if head.eq_ignore_ascii_case(label) => t[label.len()..].trim_start_matches([':', ' ']),
+        _ => t,
     }
 }
 
@@ -184,6 +184,15 @@ pub fn render(o: &Value) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn labels_are_stripped_and_multibyte_text_is_left_alone() {
+        assert_eq!(strip_label("Pacing: natural speed", "pacing"), "natural speed");
+        assert_eq!(strip_label("pacing natural speed", "pacing"), "natural speed");
+        // A cut at the label's length would fall inside a character here.
+        assert_eq!(strip_label("中景视角，缓慢推进", "pacing"), "中景视角，缓慢推进");
+        assert_eq!(strip_label("Lo", "Lock"), "Lo");
+    }
+
     #[test]
     fn render_clean() {
         let v = serde_json::json!({
