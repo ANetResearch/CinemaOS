@@ -80,6 +80,21 @@ impl Server {
         bail!("{ATTEMPTS} attempts: {last}")
     }
 
+    /// Waits up to 30 minutes until the server lists its models again (after a restart).
+    async fn wait_ready(&self, cancel: &AtomicBool) -> Result<()> {
+        let until = Instant::now() + Duration::from_secs(1800);
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            match self.call("/v1/models", None).await {
+                Ok(_) => return Ok(()),
+                Err(Failure::Again(e) | Failure::Final(e)) if Instant::now() >= until => bail!("the inference server is not back: {e}"),
+                Err(_) => tokio::time::sleep(Duration::from_secs(10)).await,
+            }
+        }
+    }
+
     /// The names the server answers to, each with the directory it was loaded from (`root`).
     async fn names(&self, cancel: &AtomicBool) -> Result<Vec<(String, String)>> {
         let v = self.ask("/v1/models", None, cancel).await?;
@@ -96,6 +111,31 @@ impl Server {
 fn same_dir(a: &str, b: &str) -> bool {
     let canon = |s: &str| std::fs::canonicalize(s).unwrap_or_else(|_| Path::new(s.trim_end_matches('/')).to_path_buf());
     !a.is_empty() && !b.is_empty() && canon(a) == canon(b)
+}
+
+/// How often a model is taken up again after the server lost it.
+const ROUNDS: u32 = 5;
+
+/// A failure that a restart or a dropped adapter explains: the model is unknown, or the server
+/// did not answer through all attempts.
+fn lost(e: &anyhow::Error) -> bool {
+    let s = e.to_string();
+    s.contains("HTTP 404") || s.contains(&format!("{ATTEMPTS} attempts"))
+}
+
+/// The name to send for a model, and the adapter name to hand back afterwards if we loaded it.
+async fn serve_model(server: &Server, cfg: &InferenceCfg, m: &Value, name: &str, cancel: &AtomicBool) -> Result<(String, Option<String>)> {
+    let Some(dir) = m["adapter"].as_str() else { return Ok((cfg.base_model.clone(), None)) };
+    let listed = server.names(cancel).await?;
+    // An adapter the server already holds, under our name or loaded from the same directory.
+    if let Some((id, _)) = listed.iter().find(|(id, root)| id == name || same_dir(root, dir)) {
+        return Ok((id.clone(), None));
+    }
+    server
+        .ask("/v1/load_lora_adapter", Some(&json!({"lora_name": name, "lora_path": dir})), cancel)
+        .await
+        .map_err(|e| anyhow!("the inference server does not take adapter {name}: {e}"))?;
+    Ok((name.to_string(), Some(name.to_string())))
 }
 
 /// The request for one prompt, with the decoding of `eval.json`.
@@ -153,36 +193,32 @@ pub async fn run(cfg: &InferenceCfg, key: Option<String>, out: &Path, cancel: Ar
     let models = eval["models"].as_array().cloned().unwrap_or_default();
     for m in &models {
         let name = m["name"].as_str().unwrap_or("").to_string();
-        let todo: Vec<&Value> = prompts.iter().filter(|p| !have.contains(&(name.clone(), p["id"].as_str().unwrap_or("").to_string()))).collect();
-        if todo.is_empty() {
-            continue;
-        }
-        let mut lent = None;
-        let served = match m["adapter"].as_str() {
-            None => cfg.base_model.clone(),
-            Some(dir) => {
-                let listed = server.names(&cancel).await?;
-                // An adapter the server already holds, under our name or loaded from the same directory.
-                if let Some((id, _)) = listed.iter().find(|(id, root)| *id == name || same_dir(root, dir)) {
-                    id.clone()
-                } else {
-                    server
-                        .ask("/v1/load_lora_adapter", Some(&json!({"lora_name": name, "lora_path": dir})), &cancel)
-                        .await
-                        .map_err(|e| anyhow!("the inference server does not take adapter {name}: {e}"))?;
-                    lent = Some(name.clone());
-                    name.clone()
+        let mut rounds = 0;
+        loop {
+            let have: HashSet<String> = lines(&shard).iter().filter(|r| r["model"] == name.as_str()).filter_map(|r| r["id"].as_str().map(String::from)).collect();
+            let todo: Vec<&Value> = prompts.iter().filter(|p| !have.contains(p["id"].as_str().unwrap_or(""))).collect();
+            if todo.is_empty() {
+                break;
+            }
+            let (served, lent) = serve_model(&server, cfg, m, &name, &cancel).await?;
+            let work = todo.iter().map(|p| (name.clone(), p["id"].as_str().unwrap_or("").to_string(), request(&eval, &served, &p["messages"], cfg.json_object))).collect();
+            let result = answer_all(&server, cfg.concurrency.max(1), work, &sink, &cancel, &progress).await;
+            if let Some(name) = lent {
+                if let Err(e) = server.ask("/v1/unload_lora_adapter", Some(&json!({"lora_name": name})), &AtomicBool::new(false)).await {
+                    tracing::warn!("adapter {name} stays loaded on the inference server: {e}");
                 }
             }
-        };
-        let work = todo.iter().map(|p| (name.clone(), p["id"].as_str().unwrap_or("").to_string(), request(&eval, &served, &p["messages"], cfg.json_object))).collect();
-        let result = answer_all(&server, cfg.concurrency.max(1), work, &sink, &cancel, &progress).await;
-        if let Some(name) = lent {
-            if let Err(e) = server.ask("/v1/unload_lora_adapter", Some(&json!({"lora_name": name})), &AtomicBool::new(false)).await {
-                tracing::warn!("adapter {name} stays loaded on the inference server: {e}");
+            match result {
+                Ok(()) => break,
+                // The server restarted or dropped the adapter: wait until it answers, load again, go on.
+                Err(e) if rounds < ROUNDS && !cancel.load(Ordering::Relaxed) && lost(&e) => {
+                    rounds += 1;
+                    tracing::warn!("{name}: the inference server lost the model ({e}); round {rounds} of {ROUNDS}");
+                    server.wait_ready(&cancel).await?;
+                }
+                Err(e) => return Err(e),
             }
         }
-        result?;
     }
     std::fs::copy(&shard, out.join("predictions.jsonl"))?;
     Ok(())
@@ -241,21 +277,36 @@ mod tests {
         asked: Vec<Value>,
         now: usize,
         most: usize,
+        forgot: bool,
     }
     type Shared = Arc<Mutex<Fake>>;
 
     async fn chat(State(f): State<Shared>, Json(b): Json<Value>) -> (StatusCode, Json<Value>) {
-        let first = {
+        let (first, forget) = {
             let mut f = f.lock().unwrap();
             f.asked.push(b.clone());
             f.now += 1;
             f.most = f.most.max(f.now);
-            f.asked.len() == 1
+            // Once, in the middle of run-1, the server behaves as after a restart.
+            let forget = b["model"] == "run-1" && !f.forgot && f.asked.len() >= 9;
+            f.forgot |= forget;
+            (f.asked.len() == 1, forget)
         };
+        // Counted down also when the client abandons the request and the handler is dropped.
+        struct Leave(Shared);
+        impl Drop for Leave {
+            fn drop(&mut self) {
+                self.0.lock().unwrap().now -= 1;
+            }
+        }
+        let leave = Leave(f.clone());
         tokio::time::sleep(Duration::from_millis(30)).await;
-        f.lock().unwrap().now -= 1;
+        drop(leave);
         if first {
             return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"message": "full"})));
+        }
+        if forget {
+            return (StatusCode::NOT_FOUND, Json(json!({"message": "the model `run-1` does not exist"})));
         }
         let text = format!("<think></think>\n{{\"by\":{}}}", b["model"]);
         (StatusCode::OK, Json(json!({"choices": [{"message": {"content": text}}], "usage": {"completion_tokens": 7}})))
@@ -281,7 +332,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prompts_are_answered_at_once_held_adapters_are_reused_and_a_second_run_asks_only_for_the_rest() {
+    async fn prompts_are_answered_at_once_held_adapters_are_reused_lost_ones_reloaded_and_a_second_run_asks_only_for_the_rest() {
         let dir = std::env::temp_dir().join(format!("forge-infer-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let prompts: String = (0..6).map(|i| json!({"id": format!("p{i}"), "messages": [{"role": "user", "content": "x"}]}).to_string() + "\n").collect();
@@ -300,9 +351,11 @@ mod tests {
         // The server already holds run-9's adapter as t9: it is used under that name, not loaded again.
         assert_eq!(rows.iter().filter(|r| r["model"] == "run-9" && r["text"] == "{\"by\":\"t9\"}").count(), 6);
         let f = f.lock().unwrap();
-        // 17 answers and the one refused at first; never more than four at once.
-        assert_eq!((f.asked.len(), f.most), (18, 4));
-        assert_eq!((f.loaded.as_slice(), f.unloaded.as_slice()), (&["/runs/1/adapter".to_string()][..], &["run-1".to_string()][..]));
+        // Never more than four at once; the one refused at first and the lost run-1 come again.
+        assert!(f.forgot && f.most == 4 && f.asked.len() >= 19, "forgot {} most {} asked {}", f.forgot, f.most, f.asked.len());
+        // run-1 is loaded again after the loss and handed back both times.
+        let run1 = "/runs/1/adapter".to_string();
+        assert_eq!((f.loaded.as_slice(), f.unloaded.as_slice()), (&[run1.clone(), run1][..], &["run-1".to_string(), "run-1".to_string()][..]));
         assert_eq!(f.asked[0]["chat_template_kwargs"]["enable_thinking"], false);
         std::fs::remove_dir_all(&dir).unwrap();
     }
