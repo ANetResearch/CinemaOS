@@ -35,6 +35,9 @@ pub struct BuildParams {
     pub effort: String,
     #[serde(default = "default_eval")]
     pub eval_percent: u32,
+    /// Minimum held-out specs per generator (applied on top of eval_percent).
+    #[serde(default = "default_eval_min")]
+    pub eval_min: BTreeMap<String, usize>,
     #[serde(default)]
     pub seed: u64,
     #[serde(default = "default_max_tokens")]
@@ -45,7 +48,18 @@ fn default_effort() -> String {
     "high".into()
 }
 fn default_eval() -> u32 {
-    5
+    3
+}
+pub fn default_eval_min() -> BTreeMap<String, usize> {
+    let mut m = BTreeMap::new();
+    for t in ["C02", "C03", "C04", "C05", "C06", "C07", "C08", "C09", "C10"] {
+        m.insert(t.into(), 50);
+    }
+    m.insert("C01_h3".into(), 40);
+    m.insert("C01_generic".into(), 40);
+    m.insert("C11".into(), 120);
+    m.insert("C12".into(), 120);
+    m
 }
 fn default_max_tokens() -> u32 {
     24000
@@ -53,13 +67,14 @@ fn default_max_tokens() -> u32 {
 
 pub fn default_quotas() -> BTreeMap<String, usize> {
     let mut q = BTreeMap::new();
-    q.insert("C01_h3".into(), 600);
-    q.insert("C01_generic".into(), 500);
+    // V0.2 scale: about 26,000 samples (C01 yields up to five samples per spec).
+    q.insert("C01_h3".into(), 1100);
+    q.insert("C01_generic".into(), 1000);
     for t in ["C02", "C03", "C04", "C05", "C06", "C07", "C08", "C09", "C10"] {
-        q.insert(t.into(), 330);
+        q.insert(t.into(), 800);
     }
-    q.insert("C11".into(), 2400);
-    q.insert("C12".into(), 1300);
+    q.insert("C11".into(), 6000);
+    q.insert("C12".into(), 5000);
     q
 }
 
@@ -104,10 +119,19 @@ fn weighted<'a>(r: &mut StdRng, v: &[(&'a str, u32)]) -> &'a str {
     v[0].0
 }
 
-fn split_of(seed_id: &str, eval_percent: u32) -> String {
-    let h = Sha256::digest(seed_id.as_bytes());
-    let n = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) % 100;
-    if n < eval_percent { "eval".into() } else { "train".into() }
+/// Deterministic held-out selection within one generator: specs are ordered by the
+/// hash of their id and the first max(eval_percent of the quota, eval_min) are held out.
+fn assign_splits(specs: &mut [Spec], eval_percent: u32, eval_min: usize) {
+    let n = specs.len();
+    let k = ((n * eval_percent as usize + 99) / 100).max(eval_min).min(n);
+    let mut order: Vec<(Vec<u8>, usize)> = specs.iter().enumerate().map(|(i, s)| (Sha256::digest(s.id.as_bytes()).to_vec(), i)).collect();
+    order.sort();
+    for s in specs.iter_mut() {
+        s.split = "train".into();
+    }
+    for (_, i) in order.into_iter().take(k) {
+        specs[i].split = "eval".into();
+    }
 }
 
 fn make_seed(r: &mut StdRng, s: &Seeds) -> Value {
@@ -213,8 +237,10 @@ pub fn plan_specs(p: &BuildParams, seeds_yaml: &str, reg: &Registry) -> Result<V
                 t => (t, json!({})),
             };
             let task = task.to_string();
-            out.push(Spec { split: split_of(&id, p.eval_percent), id, generator: gen.clone(), task, seed, extra });
+            out.push(Spec { split: String::new(), id, generator: gen.clone(), task, seed, extra });
         }
+        let start = out.len() - n;
+        assign_splits(&mut out[start..], p.eval_percent, p.eval_min.get(gen.as_str()).copied().unwrap_or(0));
     }
     Ok(out)
 }

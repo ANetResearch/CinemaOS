@@ -869,63 +869,29 @@ fn c12(r: &mut Report, input: &Value, o: &Value, reg: &Registry) {
             r.err(format!("shot {s} has no recipe"));
         }
     }
-    // Execution graph: unique nodes, known recipes, resolvable dependencies, no cycles.
-    let nodes = o.pointer("/execution_graph/nodes").and_then(Value::as_array).cloned().unwrap_or_default();
-    if nodes.is_empty() {
-        r.err("execution_graph.nodes must be a non-empty array");
-    }
-    let mut deps: HashMap<String, Vec<String>> = HashMap::new();
-    for (i, n) in nodes.iter().enumerate() {
-        let ctx = format!("execution_graph.nodes[{i}]");
-        let Some(id) = st(n, "node_id") else {
-            r.err(format!("{ctx}.node_id missing"));
-            continue;
-        };
-        if let Some(rid) = st(n, "recipe_id") {
-            if !recipe_ids.contains(rid) {
-                r.err(format!("{ctx}: recipe {rid} is not defined"));
-            }
-        } else {
-            r.err(format!("{ctx}.recipe_id missing"));
-        }
-        let d: Vec<String> = arr(n, "depends_on").into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
-        if deps.insert(id.to_string(), d).is_some() {
-            r.err(format!("duplicate node_id {id}"));
-        }
-    }
-    for (id, ds) in &deps {
-        for d in ds {
-            if !deps.contains_key(d) {
-                r.err(format!("node {id} depends on unknown node {d}"));
-            }
-        }
-    }
-    // Kahn's algorithm for cycle detection.
-    let mut indeg: HashMap<&str, usize> = HashMap::new();
-    for (id, ds) in &deps {
-        let c = ds.iter().filter(|d| deps.contains_key(*d)).count();
-        indeg.insert(id.as_str(), c);
-    }
-    let mut ready: Vec<&str> = indeg.iter().filter(|(_, &c)| c == 0).map(|(k, _)| *k).collect();
-    let mut seen = 0;
-    while let Some(n) = ready.pop() {
-        seen += 1;
-        for (id, ds) in &deps {
-            if ds.iter().any(|d| d == n) {
-                let e = indeg.get_mut(id.as_str()).unwrap();
-                *e -= 1;
-                if *e == 0 {
-                    ready.push(id.as_str());
+    // Assets referenced by recipes must be declared in the request.
+    let assets: HashSet<&str> = input.get("assets").and_then(Value::as_array).into_iter().flatten().filter_map(|a| st(a, "asset_id")).collect();
+    for (i, rc) in recipes.iter().enumerate() {
+        for x in arr(rc, "inputs").into_iter().flatten().filter_map(Value::as_str) {
+            if let Some(a) = x.strip_prefix("asset:") {
+                if !assets.contains(a) {
+                    r.err(format!("recipes[{i}]: asset {a} is not declared in the request"));
                 }
             }
         }
+        if let Some(a) = rc.get("after") {
+            if !a.as_array().is_some_and(|v| v.iter().all(Value::is_string)) {
+                r.err(format!("recipes[{i}].after must be an array of recipe ids"));
+            }
+        }
     }
-    if seen < deps.len() {
-        r.err("execution_graph contains a cycle");
+    // The execution graph is compiled from inputs/outputs, `after` and the stage order.
+    if o.get("execution_graph").is_some() {
+        r.warn("execution_graph is compiled by cinema-ir; the model-written graph is ignored");
     }
-    for rid in &recipe_ids {
-        if !nodes.iter().any(|n| st(n, "recipe_id") == Some(rid.as_str())) {
-            r.err(format!("recipe {rid} has no execution node"));
+    if let Err(es) = crate::compile::compile_graph(o, crate::compile::GatePolicy::StageBarrier) {
+        for e in es {
+            r.err(format!("graph: {e}"));
         }
     }
 }

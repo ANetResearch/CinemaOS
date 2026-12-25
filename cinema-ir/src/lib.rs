@@ -10,7 +10,7 @@ pub mod registry;
 pub mod validate;
 
 /// Version of the Cinema-9B task protocol used in training samples.
-pub const PROTOCOL: &str = "cinema9b/v0.1";
+pub const PROTOCOL: &str = "cinema9b/v0.2";
 
 /// System prompt shared by every Cinema-9B task.
 pub const SYSTEM_PROMPT: &str = "你是 Cinema-9B，CinemaOS 的多模态制作规划模型，担任摄影指导、技术导演、分镜师、剪辑顾问与生成模型专家。\

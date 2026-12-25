@@ -370,9 +370,9 @@
   tier: A
   verified: false
   modes:
-    - {id: t2v, inputs: [prompt]}
-    - {id: i2v, inputs: [prompt, first_frame]}
-    - {id: ic_control, inputs: [prompt, control_video]}
+    - {id: t2v, inputs: [prompt], joint_audio: true}
+    - {id: i2v, inputs: [prompt, first_frame], joint_audio: true}
+    - {id: ic_control, inputs: [prompt, control_video], joint_audio: true}
   variants:
     - {id: dev, steps: null, cfg: null}
     - {id: distilled, steps: 8, cfg: 1.0, via_lora: true, prior: true}

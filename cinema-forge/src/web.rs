@@ -239,7 +239,7 @@ async fn datasets(State(ctx): S) -> R<Json<Value>> {
 }
 
 async fn dataset_defaults() -> Json<Value> {
-    Json(json!({"name": "cinema9b-v0.1", "quotas": default_quotas(), "effort": "high", "eval_percent": 5, "seed": 20261224u64, "max_tokens": 24000}))
+    Json(json!({"name": "cinema9b-v0.2", "quotas": default_quotas(), "effort": "high", "eval_percent": 3, "eval_min": crate::builder::default_eval_min(), "seed": 20261225u64, "max_tokens": 24000}))
 }
 
 async fn dataset_create(State(ctx): S, Json(p): Json<BuildParams>) -> R<Json<Value>> {

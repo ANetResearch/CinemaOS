@@ -5,6 +5,7 @@ mod config;
 mod db;
 mod gpu;
 mod jobs;
+mod migrate;
 mod registry_build;
 mod state;
 mod teacher;
@@ -38,6 +39,18 @@ enum Cmd {
         #[arg(long)]
         params: Option<PathBuf>,
     },
+    /// Convert a dataset to the current task protocol and register it as a new dataset.
+    Migrate {
+        /// Source dataset id.
+        #[arg(long)]
+        from: String,
+        /// Name of the new dataset.
+        #[arg(long)]
+        name: String,
+        /// C01 families whose samples are dropped (repeatable).
+        #[arg(long = "drop-c01-family")]
+        drop_c01_family: Vec<String>,
+    },
 }
 
 #[tokio::main]
@@ -64,7 +77,7 @@ async fn main() -> Result<()> {
             let reg = state::load_registry(&cfg)?;
             let p: builder::BuildParams = match params {
                 Some(p) => serde_json::from_str(&std::fs::read_to_string(p)?)?,
-                None => builder::BuildParams { name: "plan".into(), quotas: builder::default_quotas(), effort: "high".into(), eval_percent: 5, seed: 20261224, max_tokens: 24000 },
+                None => builder::BuildParams { name: "plan".into(), quotas: builder::default_quotas(), effort: "high".into(), eval_percent: 3, eval_min: builder::default_eval_min(), seed: 20261225, max_tokens: 24000 },
             };
             let specs = builder::plan_specs(&p, &std::fs::read_to_string(cfg.repo_dir.join("cinema-datasets/seeds.yaml"))?, &reg)?;
             let eval = specs.iter().filter(|s| s.split == "eval").count();
@@ -72,6 +85,21 @@ async fn main() -> Result<()> {
             for s in specs.iter().take(5) {
                 println!("{}", serde_json::to_string(s)?);
             }
+            Ok(())
+        }
+        Cmd::Migrate { from, name, drop_c01_family } => {
+            let reg = state::load_registry(&cfg)?;
+            let conn = db::open(&cfg.data_dir.join("forge.sqlite"))?;
+            let src = db::dataset(&conn, &from)?.ok_or_else(|| anyhow!("dataset {from} not found"))?;
+            let id = format!("ds-{}-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S"), &hex::encode(Sha256::digest(name.as_bytes()))[..4]);
+            let to = cfg.dir("datasets").join(&id);
+            let stats = migrate::run(std::path::Path::new(&src.dir), &to, &reg, &migrate::Options { drop_c01_families: drop_c01_family })?;
+            db::upsert_dataset(
+                &conn,
+                &db::Dataset { id: id.clone(), name, created: db::now(), job_id: None, status: "ready".into(), stats: stats.clone(), dir: to.display().to_string() },
+            )?;
+            println!("{id}");
+            println!("{}", serde_json::to_string_pretty(&stats["migrate"])?);
             Ok(())
         }
         Cmd::Serve => serve(cfg).await,

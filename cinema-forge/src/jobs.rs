@@ -172,6 +172,10 @@ pub struct EvalParams {
     pub models: Vec<String>,
     #[serde(default = "d_per_task")]
     pub per_task: usize,
+    /// Prompts per task (keys C01 … C12, "*" for the rest); overrides per_task.
+    /// C01 counts are spread evenly over its generator and level strata.
+    #[serde(default)]
+    pub counts: Option<BTreeMap<String, usize>>,
     #[serde(default = "d_new_tokens")]
     pub max_new_tokens: usize,
     /// Padded tokens (prompt + max_new_tokens) per generation batch.
@@ -239,10 +243,23 @@ pub fn start_eval(ctx: Arc<Ctx>, p: EvalParams) -> Result<String> {
         by.entry(key).or_default().push(v);
     }
     let mut picked = vec![];
-    for (_, mut v) in by {
+    let strata_of = |task: &str| by.values().filter(|v| v.first().map(|x| x["task"] == task).unwrap_or(false)).count().max(1);
+    let mut per_key = BTreeMap::new();
+    for (k, v) in &by {
+        let task = v.first().and_then(|x| x["task"].as_str()).unwrap_or("").to_string();
+        let per = match &p.counts {
+            Some(c) => {
+                let n = c.get(&task).or_else(|| c.get("*")).copied().unwrap_or(p.per_task);
+                if task == "C01" { n.div_ceil(strata_of("C01")) } else { n }
+            }
+            None if task == "C01" => (p.per_task / 4).max(4),
+            None => p.per_task,
+        };
+        per_key.insert(k.clone(), per);
+    }
+    for (k, mut v) in by {
         v.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-        let per = if v.first().map(|x| x["task"] == "C01").unwrap_or(false) { (p.per_task / 4).max(4) } else { p.per_task };
-        picked.extend(v.into_iter().take(per));
+        picked.extend(v.into_iter().take(per_key[&k]));
     }
     let mut f = String::new();
     for v in &picked {

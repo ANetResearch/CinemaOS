@@ -28,6 +28,14 @@ fn sent(x: &str) -> String {
 }
 
 /// Lower-case the first letter when a fragment continues a sentence ("The x" -> "the x").
+fn cap(x: &str) -> String {
+    let mut c = x.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
 fn cont(x: &str) -> String {
     let t = x.trim();
     let mut c = t.chars();
@@ -133,7 +141,8 @@ pub fn render(o: &Value) -> Result<String, String> {
         let lines = sh.get("dialogue").and_then(Value::as_array).cloned().unwrap_or_default();
         for d in &lines {
             let voice = s(d, "voice");
-            let who = if voice.is_empty() { s(d, "speaker").to_string() } else { format!("{} ({})", s(d, "speaker"), voice) };
+            // The speaker opens a new sentence after the preceding full stop.
+            let who = cap(&if voice.is_empty() { s(d, "speaker").to_string() } else { format!("{} ({})", s(d, "speaker"), voice) });
             p.push_str(&format!(" {who} says, <d>[Chinese] {}</d>;", s(d, "line")));
             let ar = s(d, "audio_ref");
             if !ar.is_empty() {
