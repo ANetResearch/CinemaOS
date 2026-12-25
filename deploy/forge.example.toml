@@ -31,3 +31,11 @@ timeout_sec = 900
 idle_minutes = 20
 mem_gib = 40.0
 min_free_gib = 36.0
+
+# Evaluations through an inference server with the OpenAI chat API (optional; without it they
+# generate on local cards). A key goes into the secrets file as INFERENCE_API_KEY.
+# [inference]
+# base_url = "http://127.0.0.1:8909/v1"
+# base_model = "qwen3.5-9b"   # the server's name of the base model
+# concurrency = 32
+# json_object = false         # ask for JSON-constrained output

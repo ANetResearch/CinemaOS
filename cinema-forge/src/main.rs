@@ -4,6 +4,7 @@ mod builder;
 mod config;
 mod db;
 mod gpu;
+mod infer;
 mod jobs;
 mod migrate;
 mod modeltest;

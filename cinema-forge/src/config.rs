@@ -41,6 +41,29 @@ impl Default for TestCfg {
     }
 }
 
+/// An inference server with the OpenAI chat API for evaluations (see infer.rs). Without
+/// `base_url`, evaluations generate on local cards.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct InferenceCfg {
+    /// e.g. "http://127.0.0.1:8909/v1"; a key, if the server wants one, is INFERENCE_API_KEY in
+    /// the secrets file.
+    pub base_url: String,
+    /// The name the server gives the base model.
+    pub base_model: String,
+    /// Requests at once.
+    pub concurrency: usize,
+    /// Ask for a JSON object (`response_format`). Off: comparable with earlier evaluations.
+    pub json_object: bool,
+    pub timeout_sec: u64,
+}
+
+impl Default for InferenceCfg {
+    fn default() -> Self {
+        Self { base_url: String::new(), base_model: "qwen3.5-9b".into(), concurrency: 32, json_object: false, timeout_sec: 3600 }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub listen: String,
@@ -55,6 +78,8 @@ pub struct Config {
     pub teacher: TeacherCfg,
     #[serde(default)]
     pub test: TestCfg,
+    #[serde(default)]
+    pub inference: InferenceCfg,
 }
 
 impl Config {

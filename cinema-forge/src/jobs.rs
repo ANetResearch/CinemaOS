@@ -187,6 +187,10 @@ pub struct EvalParams {
     pub generation: Option<Value>,
     #[serde(default = "d1")]
     pub gpus: usize,
+    /// Where the answers come from: "http" ([inference] in forge.toml) or "local" (generate.py on
+    /// `gpus` cards). Default: "http" when a server is configured.
+    #[serde(default)]
+    pub backend: Option<String>,
 }
 fn d_per_task() -> usize { 24 }
 fn d_new_tokens() -> usize { 12288 }
@@ -227,7 +231,16 @@ pub fn start_train(ctx: Arc<Ctx>, p: TrainParams) -> Result<String> {
     Ok(job_id)
 }
 
-pub fn start_eval(ctx: Arc<Ctx>, p: EvalParams) -> Result<String> {
+pub fn start_eval(ctx: Arc<Ctx>, mut p: EvalParams) -> Result<String> {
+    let configured = !ctx.cfg.inference.base_url.is_empty();
+    let http = match p.backend.as_deref() {
+        None => configured,
+        Some("http") if configured => true,
+        Some("http") => return Err(anyhow!("no inference server is configured ([inference].base_url)")),
+        Some("local") => false,
+        Some(b) => return Err(anyhow!("unknown backend {b}: http or local")),
+    };
+    p.backend = Some(if http { "http" } else { "local" }.into());
     let ds = dataset_dir(&ctx, &p.dataset_id)?;
     let job_id = new_id("eval");
     let out = ctx.cfg.dir("evals").join(&job_id);
@@ -286,11 +299,28 @@ pub fn start_eval(ctx: Arc<Ctx>, p: EvalParams) -> Result<String> {
     });
     std::fs::write(out.join("eval.json"), serde_json::to_vec_pretty(&cfg)?)?;
     ctx.try_db(|c| db::insert_job(c, &job_id, "eval", &p.name, &serde_json::to_value(&p)?, &out.display().to_string()))?;
+    if http {
+        spawn_http_eval(ctx, job_id.clone(), out, p.dataset_id);
+        return Ok(job_id);
+    }
     let script = ctx.cfg.repo_dir.join("cinema-model/training/generate.py");
     let args = vec![script.display().to_string(), "--config".into(), out.join("eval.json").display().to_string()];
     let ds_id = p.dataset_id.clone();
     spawn_child(ctx, job_id.clone(), out, args, p.gpus, 1, Some(ds_id));
     Ok(job_id)
+}
+
+/// An evaluation answered by the inference server; it runs inside the service and uses no card.
+fn spawn_http_eval(ctx: Arc<Ctx>, id: String, out: PathBuf, ds: String) {
+    let cancel = flag(&ctx, &id);
+    tokio::spawn(async move {
+        ctx.with_db(|c| db::set_status(c, &id, "running", None));
+        let key = ctx.cfg.secrets().ok().and_then(|s| s.get("INFERENCE_API_KEY").cloned());
+        let r = crate::infer::run(&ctx.cfg.inference, key, &out, cancel.clone(), || update_metrics(&ctx, &id, &out)).await;
+        update_metrics(&ctx, &id, &out);
+        let r = r.and_then(|()| score_eval(&ctx, &id, &ds, &out));
+        finish(&ctx, &id, &r, &cancel);
+    });
 }
 
 fn spawn_child(ctx: Arc<Ctx>, id: String, out: PathBuf, args: Vec<String>, want: usize, min: usize, eval_ds: Option<String>) {
@@ -489,6 +519,12 @@ pub fn recover(ctx: Arc<Ctx>) {
                     };
                     finish(&ctx2, &id, &r, &cancel);
                 });
+            }
+            "eval" if j.params["backend"] == "http" => {
+                tracing::info!("resuming evaluation {}", j.id);
+                let out = PathBuf::from(j.out_dir.clone().unwrap_or_default());
+                let ds = j.params["dataset_id"].as_str().unwrap_or("").to_string();
+                spawn_http_eval(ctx.clone(), j.id.clone(), out, ds);
             }
             _ => {
                 ctx.with_db(|c| db::set_status(c, &j.id, "failed", Some("interrupted by a service restart")));
