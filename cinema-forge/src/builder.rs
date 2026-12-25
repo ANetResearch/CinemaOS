@@ -42,6 +42,15 @@ pub struct BuildParams {
     pub seed: u64,
     #[serde(default = "default_max_tokens")]
     pub max_tokens: u32,
+    /// Spec list of the real-prompt generators (C01_real, C01_user), relative to the data
+    /// directory; default `private/capture/real_specs.jsonl`.
+    #[serde(default)]
+    pub real_source: Option<String>,
+}
+
+/// Generators whose specs come from a prepared list of real prompts instead of seeds.
+pub fn is_real_generator(g: &str) -> bool {
+    g == "C01_real" || g == "C01_user"
 }
 
 fn default_effort() -> String {
@@ -165,6 +174,9 @@ pub fn plan_specs(p: &BuildParams, seeds_yaml: &str, reg: &Registry) -> Result<V
     let seeds: Seeds = serde_yaml::from_str(seeds_yaml)?;
     let mut out = vec![];
     for (gen, &n) in &p.quotas {
+        if is_real_generator(gen) {
+            continue;
+        }
         let mut r = StdRng::seed_from_u64(p.seed ^ u64::from_be_bytes(Sha256::digest(gen.as_bytes())[..8].try_into().unwrap()));
         let generic_targets = generic_targets(reg);
         for i in 0..n {
@@ -241,6 +253,41 @@ pub fn plan_specs(p: &BuildParams, seeds_yaml: &str, reg: &Registry) -> Result<V
         }
         let start = out.len() - n;
         assign_splits(&mut out[start..], p.eval_percent, p.eval_min.get(gen.as_str()).copied().unwrap_or(0));
+    }
+    Ok(out)
+}
+
+/// Specs of the real-prompt generators, read in file order from the prepared list (held-out
+/// entries first, so a quota keeps every eval entry). Each line is
+/// `{"id", "generator", "split", "extra"}`; `extra` carries the prompt and its references.
+pub fn plan_real_specs(p: &BuildParams, data_dir: &Path) -> Result<Vec<Spec>> {
+    if !p.quotas.keys().any(|g| is_real_generator(g)) {
+        return Ok(vec![]);
+    }
+    let rel = p.real_source.clone().unwrap_or_else(|| "private/capture/real_specs.jsonl".into());
+    if rel.starts_with('/') || rel.split('/').any(|c| c == "..") {
+        return Err(anyhow!("real_source must be a relative path inside the data directory"));
+    }
+    let text = std::fs::read_to_string(data_dir.join(&rel)).map_err(|e| anyhow!("real_source {rel}: {e}"))?;
+    let mut taken: HashMap<String, usize> = HashMap::new();
+    let mut out = vec![];
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let v: Value = serde_json::from_str(line)?;
+        let (Some(g), Some(id)) = (v["generator"].as_str(), v["id"].as_str()) else { continue };
+        let Some(&n) = p.quotas.get(g) else { continue };
+        let c = taken.entry(g.to_string()).or_default();
+        if *c >= n {
+            continue;
+        }
+        *c += 1;
+        out.push(Spec {
+            split: if v["split"] == "eval" { "eval".into() } else { "train".into() },
+            id: id.to_string(),
+            generator: g.to_string(),
+            task: "C01".into(),
+            seed: json!({}),
+            extra: v["extra"].clone(),
+        });
     }
     Ok(out)
 }
@@ -360,6 +407,19 @@ struct Gen<'a> {
     reg: &'a Registry,
     effort: &'a str,
     max_tokens: u32,
+    data: &'a Path,
+}
+
+/// The extracted dialogue lines of a real prompt, numbered for the teacher.
+fn numbered(lines: &[String]) -> String {
+    if lines.is_empty() {
+        return "（无台词，dialogue 为空数组）".into();
+    }
+    lines.iter().enumerate().map(|(i, l)| format!("{}. {l}", i + 1)).collect::<Vec<_>>().join("\n")
+}
+
+fn squash(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 impl<'a> Gen<'a> {
@@ -660,6 +720,228 @@ impl<'a> Gen<'a> {
     }
 }
 
+impl<'a> Gen<'a> {
+    /// Image parts for the teacher (`<Picture N>` label then the image) and the number attached.
+    fn image_parts(&self, x: &Value) -> (Vec<Value>, usize, usize) {
+        use base64::Engine as _;
+        let imgs = x["images"].as_array().cloned().unwrap_or_default();
+        let mut parts = vec![];
+        let mut sent = 0;
+        for (i, im) in imgs.iter().enumerate() {
+            let Some(f) = im["file"].as_str() else { continue };
+            if f.starts_with('/') || f.split('/').any(|c| c == "..") {
+                continue;
+            }
+            let Ok(b) = std::fs::read(self.data.join("private/capture").join(f)) else { continue };
+            let mime = im["mime"].as_str().unwrap_or("image/webp");
+            parts.push(json!({"type": "text", "text": format!("<Picture {}>", i + 1)}));
+            parts.push(json!({"type": "image_url", "image_url": {"url": format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b))}}));
+            sent += 1;
+        }
+        (parts, sent, imgs.len())
+    }
+
+    fn real_common(&self, x: &Value, tpl: &str, extra: &[(&str, String)]) -> Result<(Value, String, String, f64, usize, usize)> {
+        let fam = self.reg.family("minimax-h3").ok_or_else(|| anyhow!("family minimax-h3 missing"))?;
+        let mode = x["mode"].as_str().unwrap_or("ref2va").to_string();
+        let aspect = x["aspect"].as_str().unwrap_or("16:9").to_string();
+        let dur = x["duration"].as_f64().unwrap_or(10.0);
+        let (imgs, sent, n_pic) = self.image_parts(x);
+        let n_aud = x["audio"].as_array().map(Vec::len).unwrap_or(0);
+        let note = if sent == n_pic { String::new() } else { format!("；其中 {} 张没有随附，只能依据文字推断", n_pic - sent) };
+        let mut kv: Vec<(&str, String)> = vec![
+            ("MODE", mode.clone()),
+            ("ASPECT", aspect.clone()),
+            ("DURATION", format!("{dur}")),
+            ("PICTURES", n_pic.to_string()),
+            ("IMAGES_NOTE", note),
+            ("AUDIO_REFS", n_aud.to_string()),
+            ("FAMILY_CARD", pretty(&fam.card())),
+        ];
+        kv.extend(extra.iter().cloned());
+        let text = fill(&self.tpl.get(tpl)?, &kv);
+        let mut parts = vec![json!({"type": "text", "text": text})];
+        parts.extend(imgs);
+        Ok((json!(parts), mode, aspect, dur, n_pic, n_aud))
+    }
+
+    /// Fix the request attachments to the known facts: constraints, and one reference per slot.
+    fn pin_request(req: &mut Value, aspect: &str, dur: f64, n_pic: usize, n_aud: usize) -> Result<(), String> {
+        if !req.is_object() {
+            return Err("request is not an object".into());
+        }
+        if !req["constraints"].is_object() {
+            req["constraints"] = json!({});
+        }
+        req["constraints"]["aspect_ratio"] = json!(aspect);
+        req["constraints"]["duration_sec"] = json!(dur);
+        if !req["constraints"]["score_in_clip"].is_boolean() {
+            req["constraints"]["score_in_clip"] = json!(false);
+        }
+        let refs = req["references"].as_array().cloned().unwrap_or_default();
+        let mut want: Vec<String> = (1..=n_pic).map(|i| format!("<Picture {i}>")).collect();
+        want.extend((1..=n_aud).map(|i| format!("<Audio {i}>")));
+        let mut fixed = vec![];
+        for w in &want {
+            match refs.iter().find(|r| r["slot"].as_str() == Some(w.as_str())) {
+                Some(r) => fixed.push(r.clone()),
+                None => return Err(format!("reference {w} missing")),
+            }
+        }
+        req["references"] = json!(fixed);
+        Ok(())
+    }
+
+    fn real_input(req: &Value, card: &Value, mode: &str, level: &str, text: &Value) -> Value {
+        json!({
+            "user_level": level,
+            "request_text": text,
+            "target": {"family": "minimax-h3", "mode": mode, "output_format": "text"},
+            "family_card": card,
+            "references": req.get("references").cloned().unwrap_or(json!([])),
+            "dialogue": req.get("dialogue").cloned().unwrap_or(json!([])),
+            "constraints": req.get("constraints").cloned().unwrap_or(json!({})),
+        })
+    }
+
+    /// C01_real: a real professional H3 prompt is the demonstration; the teacher assesses it,
+    /// restores the request and writes three user levels, then the consistency judge runs.
+    async fn real(&self, spec: &Spec, sh: &Shared) -> Result<()> {
+        let x = &spec.extra;
+        let prompt = x["prompt"].as_str().unwrap_or("").trim().to_string();
+        let lines = cinema_ir::validate::h3_text_lines(&prompt);
+        let (content, mode, aspect, dur, n_pic, n_aud) = self.real_common(x, "C01_real.md", &[("PROMPT", prompt.clone()), ("LINES", numbered(&lines))])?;
+        let v = self.t.chat_content_json(&self.tpl.system, content, self.effort, self.max_tokens).await?;
+        let a = v["assessment"].clone();
+        let score = a["score"].as_f64().unwrap_or(0.0);
+        if a["keep"].as_bool() != Some(true) || score < 4.0 {
+            sh.bump(&spec.generator, "assess_dropped", 1);
+            sh.write_reject(&json!({"id": spec.id, "generator": spec.generator, "stage": "assess", "assessment": a}));
+            return Ok(());
+        }
+        let mut req = v["request"].clone();
+        if let Err(e) = Self::pin_request(&mut req, &aspect, dur, n_pic, n_aud) {
+            sh.bump(&spec.generator, "rejected", 1);
+            sh.write_reject(&json!({"id": spec.id, "generator": spec.generator, "stage": "request", "error": e}));
+            return Ok(());
+        }
+        // Dialogue must be the extracted lines, in order; keep the teacher's speakers.
+        let dl = req["dialogue"].as_array().cloned().unwrap_or_default();
+        let same = dl.len() == lines.len() && dl.iter().zip(&lines).all(|(d, l)| squash(d["line"].as_str().unwrap_or("")) == squash(l));
+        if !same {
+            req["dialogue"] = json!(lines.iter().enumerate().map(|(i, l)| json!({"speaker": dl.get(i).and_then(|d| d["speaker"].as_str()).unwrap_or("speaker"), "line": l})).collect::<Vec<_>>());
+            sh.bump(&spec.generator, "dialogue_pinned", 1);
+        }
+        let fam = self.reg.family("minimax-h3").ok_or_else(|| anyhow!("family minimax-h3 missing"))?;
+        let card = fam.card();
+        let out = json!({"target_model": format!("minimax-h3/{mode}"), "format": "text", "prompt": prompt});
+        let brief = Self::real_input(&req, &card, &mode, "brief", &req["brief"]);
+        let rep = validate("C01", &brief, &out, self.reg);
+        if !rep.ok {
+            sh.bump(&spec.generator, "rejected", 1);
+            sh.write_reject(&json!({"id": spec.id, "generator": spec.generator, "stage": "validate", "report": rep}));
+            return Ok(());
+        }
+        let base_meta = json!({"family": "minimax-h3", "mode": mode, "source": "panel", "capture_id": x["capture_id"], "instance": x["instance"], "assessment": a, "warnings": rep.warnings, "teacher": self.t.model(), "rendered": prompt});
+        let variants = v["variants"].as_array().cloned().unwrap_or_default();
+        if variants.is_empty() {
+            sh.bump(&spec.generator, "rejected", 1);
+            sh.write_reject(&json!({"id": spec.id, "generator": spec.generator, "stage": "variants", "error": "no user levels"}));
+            return Ok(());
+        }
+        let target = json!({"family": "minimax-h3", "mode": mode, "output_format": "text"});
+        let attach: Vec<Value> = variants
+            .iter()
+            .map(|vv| json!({"level": vv["level"], "user_text": vv["user_text"], "attachments": {"target": target, "references": req.get("references"), "dialogue": req.get("dialogue"), "constraints": req.get("constraints")}}))
+            .collect();
+        let judge = fill(&self.tpl.get("C01_judge.md")?, &[("OUTPUT", prompt.clone()), ("VARIANTS", pretty(&json!(attach)))]);
+        let judged: HashMap<String, Value> = match self.ask_aux(&judge).await {
+            Ok(j) => j.get("results").and_then(Value::as_array).into_iter().flatten().filter_map(|r| Some((r.get("level")?.as_str()?.to_string(), r.clone()))).collect(),
+            Err(_) => HashMap::new(),
+        };
+        // When the judge rejects every level, the cause lies in the target itself (typically a
+        // contradiction with its references): the whole spec is withdrawn, the brief included.
+        let mut kept = vec![];
+        for vv in &variants {
+            let (Some(level), Some(text)) = (vv["level"].as_str(), vv.get("user_text")) else { continue };
+            if !matches!(level, "novice" | "creator" | "director") || text.as_str().map(str::is_empty).unwrap_or(true) {
+                continue;
+            }
+            let verdict = judged.get(level).cloned().unwrap_or(Value::Null);
+            if verdict.get("keep").and_then(Value::as_bool) != Some(true) {
+                sh.bump(&spec.generator, "variant_dropped", 1);
+                sh.write_reject(&json!({"id": spec.id, "generator": spec.generator, "stage": "judge", "level": level, "user_text": text, "verdict": verdict}));
+                continue;
+            }
+            kept.push((level.to_string(), text.clone(), verdict));
+        }
+        if kept.is_empty() {
+            sh.bump(&spec.generator, "judge_withdrawn", 1);
+            return Ok(());
+        }
+        sh.write_sample(&sample(spec, "brief", &brief, &out, base_meta.clone()));
+        sh.bump(&spec.generator, "samples", 1);
+        for (level, text, verdict) in kept {
+            let input = Self::real_input(&req, &card, &mode, &level, &text);
+            let mut meta = base_meta.clone();
+            meta["judge"] = verdict;
+            sh.write_sample(&sample(spec, &level, &input, &out, meta));
+            sh.bump(&spec.generator, "samples", 1);
+        }
+        Ok(())
+    }
+
+    /// C01_user: a real user prompt (any proficiency) is the input; the teacher writes the
+    /// professional six-section prompt, which must pass the validator (one repair pass).
+    async fn user(&self, spec: &Spec, sh: &Shared) -> Result<()> {
+        let x = &spec.extra;
+        let user_text = x["prompt"].as_str().unwrap_or("").trim().to_string();
+        let ex = x["exemplars"].as_array().cloned().unwrap_or_default();
+        let exs = |i: usize| ex.get(i).and_then(Value::as_str).unwrap_or("（未提供）").to_string();
+        let (content, mode, aspect, dur, n_pic, n_aud) =
+            self.real_common(x, "C01_user.md", &[("USER_TEXT", user_text.clone()), ("EXEMPLAR_1", exs(0)), ("EXEMPLAR_2", exs(1))])?;
+        let mut v = self.t.chat_content_json(&self.tpl.system, content, self.effort, self.max_tokens).await?;
+        let a = v["assessment"].clone();
+        if a["usable"].as_bool() != Some(true) {
+            sh.bump(&spec.generator, "assess_dropped", 1);
+            sh.write_reject(&json!({"id": spec.id, "generator": spec.generator, "stage": "assess", "assessment": a}));
+            return Ok(());
+        }
+        let level = match a["level"].as_str() {
+            Some(l @ ("novice" | "creator" | "director" | "technical")) => l.to_string(),
+            _ => "creator".to_string(),
+        };
+        if let Err(e) = Self::pin_request(&mut v["request"], &aspect, dur, n_pic, n_aud) {
+            sh.bump(&spec.generator, "rejected", 1);
+            sh.write_reject(&json!({"id": spec.id, "generator": spec.generator, "stage": "request", "error": e}));
+            return Ok(());
+        }
+        if v["output"].is_object() {
+            v["output"]["target_model"] = json!(format!("minimax-h3/{mode}"));
+            v["output"]["format"] = json!("text");
+        }
+        let fam = self.reg.family("minimax-h3").ok_or_else(|| anyhow!("family minimax-h3 missing"))?;
+        let card = fam.card();
+        let reg = self.reg;
+        let ut = json!(user_text);
+        let check = |w: &Value| validate("C01", &Self::real_input(&w["request"], &card, &mode, &level, &ut), &w["output"], reg);
+        let (w, rep, repaired) = self.validated(false, v, check).await?;
+        if !rep.ok {
+            sh.bump(&spec.generator, "rejected", 1);
+            sh.write_reject(&json!({"id": spec.id, "generator": spec.generator, "stage": "validate", "report": rep}));
+            return Ok(());
+        }
+        if repaired {
+            sh.bump(&spec.generator, "repaired", 1);
+        }
+        let input = Self::real_input(&w["request"], &card, &mode, &level, &ut);
+        let meta = json!({"family": "minimax-h3", "mode": mode, "source": "panel_user", "capture_id": x["capture_id"], "instance": x["instance"], "assessment": a, "repaired": repaired, "warnings": rep.warnings, "teacher": self.t.model(), "rendered": w["output"]["prompt"]});
+        sh.write_sample(&sample(spec, &level, &input, &w["output"], meta));
+        sh.bump(&spec.generator, "samples", 1);
+        Ok(())
+    }
+}
+
 pub fn compact_family(f: &FamilyDescriptor) -> Value {
     json!({
         "family": f.family,
@@ -728,7 +1010,8 @@ pub async fn run(ctx: Arc<Ctx>, job_id: String, ds_id: String, p: BuildParams, c
     let dir = ctx.cfg.dir("datasets").join(&ds_id);
     std::fs::create_dir_all(&dir)?;
     let seeds_yaml = std::fs::read_to_string(ctx.cfg.repo_dir.join("cinema-datasets/seeds.yaml"))?;
-    let specs = plan_specs(&p, &seeds_yaml, &reg)?;
+    let mut specs = plan_specs(&p, &seeds_yaml, &reg)?;
+    specs.extend(plan_real_specs(&p, &ctx.cfg.data_dir)?);
     std::fs::write(dir.join("params.json"), serde_json::to_vec_pretty(&p)?)?;
     std::fs::write(dir.join("registry_version.txt"), &reg.version)?;
     let done: HashSet<String> = std::fs::read_to_string(dir.join("done.txt")).unwrap_or_default().lines().map(String::from).collect();
@@ -760,10 +1043,13 @@ pub async fn run(ctx: Arc<Ctx>, job_id: String, ds_id: String, p: BuildParams, c
             let Some(spec) = it.next() else { break };
             let (teacher, tpl, reg, sh, eff, fin) = (teacher.clone(), tpl.clone(), reg.clone(), sh.clone(), p.effort.clone(), finished.clone());
             let max_tokens = p.max_tokens;
+            let data = ctx.cfg.data_dir.clone();
             set.spawn(async move {
-                let g = Gen { t: &teacher, tpl: &tpl, reg: &reg, effort: &eff, max_tokens };
+                let g = Gen { t: &teacher, tpl: &tpl, reg: &reg, effort: &eff, max_tokens, data: &data };
                 let res = match spec.generator.as_str() {
                     "C01_h3" | "C01_generic" => g.c01(&spec, &sh).await,
+                    "C01_real" => g.real(&spec, &sh).await,
+                    "C01_user" => g.user(&spec, &sh).await,
                     "C11" => g.c11(&spec, &sh).await,
                     "C12" => g.c12(&spec, &sh).await,
                     _ => g.simple(&spec, &sh).await,

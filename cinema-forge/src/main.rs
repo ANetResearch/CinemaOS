@@ -51,6 +51,15 @@ enum Cmd {
         #[arg(long = "drop-c01-family")]
         drop_c01_family: Vec<String>,
     },
+    /// Concatenate datasets (train and eval splits kept) into a new registered dataset.
+    Merge {
+        /// Source dataset ids (repeatable).
+        #[arg(long = "from", required = true)]
+        from: Vec<String>,
+        /// Name of the new dataset.
+        #[arg(long)]
+        name: String,
+    },
 }
 
 #[tokio::main]
@@ -77,9 +86,10 @@ async fn main() -> Result<()> {
             let reg = state::load_registry(&cfg)?;
             let p: builder::BuildParams = match params {
                 Some(p) => serde_json::from_str(&std::fs::read_to_string(p)?)?,
-                None => builder::BuildParams { name: "plan".into(), quotas: builder::default_quotas(), effort: "high".into(), eval_percent: 3, eval_min: builder::default_eval_min(), seed: 20261225, max_tokens: 24000 },
+                None => builder::BuildParams { name: "plan".into(), quotas: builder::default_quotas(), effort: "high".into(), eval_percent: 3, eval_min: builder::default_eval_min(), seed: 20261225, max_tokens: 24000, real_source: None },
             };
-            let specs = builder::plan_specs(&p, &std::fs::read_to_string(cfg.repo_dir.join("cinema-datasets/seeds.yaml"))?, &reg)?;
+            let mut specs = builder::plan_specs(&p, &std::fs::read_to_string(cfg.repo_dir.join("cinema-datasets/seeds.yaml"))?, &reg)?;
+            specs.extend(builder::plan_real_specs(&p, &cfg.data_dir)?);
             let eval = specs.iter().filter(|s| s.split == "eval").count();
             println!("{} specs ({} eval)", specs.len(), eval);
             for s in specs.iter().take(5) {
@@ -100,6 +110,42 @@ async fn main() -> Result<()> {
             )?;
             println!("{id}");
             println!("{}", serde_json::to_string_pretty(&stats["migrate"])?);
+            Ok(())
+        }
+        Cmd::Merge { from, name } => {
+            let conn = db::open(&cfg.data_dir.join("forge.sqlite"))?;
+            let id = format!("ds-{}-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S"), &hex::encode(Sha256::digest(name.as_bytes()))[..4]);
+            let to = cfg.dir("datasets").join(&id);
+            std::fs::create_dir_all(&to)?;
+            let mut out = std::io::BufWriter::new(std::fs::File::create(to.join("samples.jsonl"))?);
+            let mut seen = std::collections::HashSet::new();
+            let mut sources = vec![];
+            for f in &from {
+                let src = db::dataset(&conn, f)?.ok_or_else(|| anyhow!("dataset {f} not found"))?;
+                let (mut kept, mut dup) = (0u64, 0u64);
+                for line in std::fs::read_to_string(std::path::Path::new(&src.dir).join("samples.jsonl"))?.lines() {
+                    let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+                    let sid = v["id"].as_str().unwrap_or("").to_string();
+                    if !seen.insert(sid) {
+                        dup += 1;
+                        continue;
+                    }
+                    use std::io::Write as _;
+                    writeln!(out, "{line}")?;
+                    kept += 1;
+                }
+                sources.push(serde_json::json!({"dataset": f, "name": src.name, "samples": kept, "duplicates": dup}));
+            }
+            drop(out);
+            std::fs::write(to.join("params.json"), serde_json::to_vec_pretty(&serde_json::json!({"name": name, "merged_from": sources}))?)?;
+            let mut stats = builder::summarize(&to)?;
+            stats["merge"] = serde_json::json!(sources);
+            db::upsert_dataset(
+                &conn,
+                &db::Dataset { id: id.clone(), name, created: db::now(), job_id: None, status: "ready".into(), stats: stats.clone(), dir: to.display().to_string() },
+            )?;
+            println!("{id}");
+            println!("{}", serde_json::to_string_pretty(&stats["merge"])?);
             Ok(())
         }
         Cmd::Serve => serve(cfg).await,

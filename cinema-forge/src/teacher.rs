@@ -51,6 +51,12 @@ impl Teacher {
 
     /// One chat completion returning the message content. Retries transient failures.
     pub async fn chat(&self, system: &str, user: &str, effort: &str, max_tokens: u32) -> Result<String> {
+        self.chat_content(system, json!(user), effort, max_tokens).await
+    }
+
+    /// Like [`Teacher::chat`], with the user content given as a string or as an array of
+    /// OpenAI content parts (text and `image_url` parts).
+    pub async fn chat_content(&self, system: &str, user: Value, effort: &str, max_tokens: u32) -> Result<String> {
         let _permit = self.sem.acquire().await?;
         let body = json!({
             "model": self.cfg.model,
@@ -112,6 +118,11 @@ impl Teacher {
 
     pub async fn chat_json(&self, system: &str, user: &str, effort: &str, max_tokens: u32) -> Result<Value> {
         let c = self.chat(system, user, effort, max_tokens).await?;
+        parse_json(&c).ok_or_else(|| anyhow!("teacher output is not a JSON object"))
+    }
+
+    pub async fn chat_content_json(&self, system: &str, user: Value, effort: &str, max_tokens: u32) -> Result<Value> {
+        let c = self.chat_content(system, user, effort, max_tokens).await?;
         parse_json(&c).ok_or_else(|| anyhow!("teacher output is not a JSON object"))
     }
 }

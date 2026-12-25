@@ -131,7 +131,11 @@ fn c01(r: &mut Report, input: &Value, o: &Value, reg: &Registry) {
         r.err(format!("target_model must be \"{expect}\""));
     }
     if fam.is_structured_h3() {
-        c01_h3(r, input, o, fam);
+        if st(o, "format") == Some("text") {
+            c01_h3_text(r, input, o, fam);
+        } else {
+            c01_h3(r, input, o, fam);
+        }
         return;
     }
     need_str(r, o, "prompt", "output");
@@ -301,6 +305,228 @@ fn c01_h3(r: &mut Report, input: &Value, o: &Value, fam: &FamilyDescriptor) {
         _ => r.err("overall_soundscape must list concrete diegetic sound sources"),
     }
     let _ = seen;
+}
+
+/// The six sections of an H3 prompt document, in order.
+pub const H3_SECTIONS: [&str; 6] = ["subject_definitions", "summary", "retention_analysis", "detailed_description", "overall_soundscape", "non_diegetic_music"];
+
+/// Byte offsets of the section headers (`name:` at the start of a line), in document order.
+pub fn h3_text_sections(p: &str) -> Vec<(usize, usize, &'static str)> {
+    let mut out = vec![];
+    let mut off = 0;
+    for line in p.split_inclusive('\n') {
+        let t = line.trim_start();
+        for s in H3_SECTIONS {
+            if let Some(rest) = t.strip_prefix(s) {
+                if rest.trim_start().starts_with(':') {
+                    let colon = off + (line.len() - t.len()) + s.len() + rest.find(':').unwrap_or(0) + 1;
+                    out.push((off, colon, s));
+                }
+            }
+        }
+        off += line.len();
+    }
+    out
+}
+
+/// Numbers N of every `<Tag N>` in `p`.
+fn tag_numbers(p: &str, tag: &str) -> Vec<u32> {
+    let pat = format!("<{tag} ");
+    p.match_indices(&pat)
+        .filter_map(|(i, _)| {
+            let rest = &p[i + pat.len()..];
+            let end = rest.find('>')?;
+            rest[..end].trim().parse().ok()
+        })
+        .collect()
+}
+
+/// Shot numbers and start times (`[Shot k] At mm:ss.mmm` or `At x.x s`; shot 1 may omit the time).
+fn h3_text_shots(dd: &str) -> Vec<(u32, Option<f64>)> {
+    let mut out = vec![];
+    for (i, _) in dd.match_indices("[Shot ") {
+        // Only a shot header at the start of a line opens a shot; mentions inside text do not.
+        let line_start = dd[..i].rfind('\n').map(|n| n + 1).unwrap_or(0);
+        if !dd[line_start..i].trim().is_empty() {
+            continue;
+        }
+        let rest = &dd[i + 6..];
+        let Some(end) = rest.find(']') else { continue };
+        let Ok(k) = rest[..end].trim().parse::<u32>() else { continue };
+        let after = rest[end + 1..].trim_start();
+        let t = after.strip_prefix("At").map(str::trim_start).and_then(|a| {
+            let num: String = a.chars().take_while(|c| c.is_ascii_digit() || *c == ':' || *c == '.').collect();
+            let num = num.trim_end_matches('.');
+            match num.split_once(':') {
+                Some((m, s)) => Some(m.parse::<f64>().ok()? * 60.0 + s.parse::<f64>().ok()?),
+                None => num.parse::<f64>().ok(),
+            }
+        });
+        out.push((k, t));
+    }
+    out
+}
+
+/// Spoken lines inside `<d>…</d>`, without a leading `[Language]` tag.
+pub fn h3_text_lines(p: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut rest = p;
+    while let Some(a) = rest.find("<d>") {
+        let tail = &rest[a + 3..];
+        let Some(b) = tail.find("</d>") else { break };
+        let mut l = tail[..b].trim();
+        if l.starts_with('[') {
+            if let Some(e) = l.find(']') {
+                l = l[e + 1..].trim();
+            }
+        }
+        out.push(l.to_string());
+        rest = &tail[b + 4..];
+    }
+    out
+}
+
+fn squash(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Estimated speaking time in seconds: about 4 Chinese characters or 2.7 English words per second.
+pub fn speech_seconds(lines: &[String]) -> f64 {
+    lines
+        .iter()
+        .map(|l| zh_chars(l) as f64 / 4.0 + l.split(|c: char| !(c.is_ascii_alphabetic() || c == '\'')).filter(|w| !w.is_empty()).count() as f64 / 2.7)
+        .sum()
+}
+
+/// C01 for H3 with `"format": "text"`: the output carries the final six-section document in `prompt`.
+fn c01_h3_text(r: &mut Report, input: &Value, o: &Value, fam: &FamilyDescriptor) {
+    need_str(r, o, "prompt", "output");
+    let p = st(o, "prompt").unwrap_or("");
+    let secs = h3_text_sections(p);
+    let names: Vec<&str> = secs.iter().map(|s| s.2).collect();
+    for s in H3_SECTIONS {
+        match names.iter().filter(|n| **n == s).count() {
+            0 => r.err(format!("section {s}: is missing")),
+            1 => {}
+            _ => r.err(format!("section {s}: appears more than once")),
+        }
+    }
+    if names.len() == H3_SECTIONS.len() && names != H3_SECTIONS {
+        r.err(format!("sections must follow the order {}", H3_SECTIONS.join(", ")));
+    }
+    if !p.trim_start().starts_with("subject_definitions") {
+        r.err("the document must begin with subject_definitions:");
+    }
+    let body = |name: &str| -> &str {
+        let Some(i) = secs.iter().position(|s| s.2 == name) else { return "" };
+        let end = secs.get(i + 1).map(|s| s.0).unwrap_or(p.len());
+        p[secs[i].1..end].trim()
+    };
+    let slots: Vec<&str> = arr(input, "references").map(|a| a.iter().filter_map(|x| st(x, "slot")).collect()).unwrap_or_default();
+    let n_pic = slots.iter().filter(|s| s.starts_with("<Picture")).count() as u32;
+    let n_aud = slots.iter().filter(|s| s.starts_with("<Audio")).count() as u32;
+    let pics = tag_numbers(p, "Picture");
+    if let Some(&m) = pics.iter().max() {
+        if m > n_pic {
+            r.err(format!("<Picture {m}> was not sent ({n_pic} pictures in the request)"));
+        }
+    }
+    if let Some(&m) = tag_numbers(p, "Audio").iter().max() {
+        if m > n_aud {
+            r.err(format!("<Audio {m}> was not sent ({n_aud} audio references in the request)"));
+        }
+    }
+    let defined = tag_numbers(body("subject_definitions"), "Subject");
+    if defined.is_empty() {
+        r.err("subject_definitions must define at least one <Subject N>");
+    }
+    let mut d = defined.clone();
+    d.sort_unstable();
+    d.dedup();
+    if d.first() != Some(&1) || d.windows(2).any(|w| w[1] != w[0] + 1) {
+        r.err("subjects must be numbered <Subject 1>, <Subject 2>, … without gaps");
+    }
+    if let Some(&m) = tag_numbers(p, "Subject").iter().max() {
+        if Some(&m) > d.last() {
+            r.err(format!("<Subject {m}> is used but not defined"));
+        }
+    }
+    if body("summary").is_empty() {
+        r.err("summary is empty");
+    }
+    let dur = input.get("constraints").and_then(|c| num(c, "duration_sec")).unwrap_or(0.0);
+    if let Some(dd) = &fam.canvas.duration_sec {
+        if dur > 0.0 && (dur < dd.min || dur > dd.max) {
+            r.err(format!("duration {dur} s outside {}–{} s", dd.min, dd.max));
+        }
+    }
+    let shots = h3_text_shots(body("detailed_description"));
+    if shots.is_empty() {
+        r.err("detailed_description must contain [Shot 1] …");
+    }
+    let mut last = -1.0;
+    for (i, (k, t)) in shots.iter().enumerate() {
+        if *k != i as u32 + 1 {
+            r.err(format!("shots must be numbered in order; found [Shot {k}] at position {}", i + 1));
+            break;
+        }
+        let t = match (i, t) {
+            (0, None) => 0.0,
+            (0, Some(x)) if *x != 0.0 => {
+                r.err("the first shot starts at 0.0 s");
+                *x
+            }
+            (_, Some(x)) => *x,
+            (_, None) => {
+                r.err(format!("[Shot {k}] has no start time (At mm:ss.mmm)"));
+                break;
+            }
+        };
+        if i > 0 && t <= last {
+            r.err(format!("[Shot {k}]: start times must strictly increase"));
+        }
+        if dur > 0.0 && t >= dur {
+            r.err(format!("[Shot {k}]: start {t} s is not below the clip duration {dur} s"));
+        }
+        last = t;
+    }
+    let spoken = h3_text_lines(p);
+    if let Some(req) = arr(input, "dialogue") {
+        let have: Vec<String> = spoken.iter().map(|l| squash(l)).collect();
+        for x in req {
+            if let Some(line) = st(x, "line") {
+                let want = squash(line);
+                if !have.iter().any(|h| h == &want || h.contains(&want)) {
+                    r.err(format!("requested line \"{line}\" missing or not verbatim inside <d>…</d>"));
+                }
+            }
+        }
+    }
+    if dur > 0.0 {
+        let ratio = speech_seconds(&spoken) / dur;
+        if ratio > 1.4 {
+            r.err(format!("dialogue needs about {:.1} s of speech in a {dur} s clip", ratio * dur));
+        } else if ratio > 1.05 {
+            r.warn(format!("dialogue is dense: about {:.1} s of speech in {dur} s", ratio * dur));
+        }
+    }
+    if body("overall_soundscape").is_empty() {
+        r.err("overall_soundscape must list concrete diegetic sound sources");
+    }
+    let music = body("non_diegetic_music");
+    let music_wanted = input.get("constraints").and_then(|c| c.get("score_in_clip")).and_then(Value::as_bool) == Some(true);
+    let na = {
+        let m = music.trim_end_matches(['.', '=', '\n', ' ']).to_lowercase();
+        m.is_empty() || m == "n/a" || m == "none" || m.starts_with("n/a") || m.starts_with("no music") || m.starts_with("no non-diegetic")
+    };
+    if !music_wanted && !na {
+        r.err("non_diegetic_music must be N/A unless the request asks for score inside the clip");
+    }
+    for bad in ["===", "```"] {
+        if p.contains(bad) {
+            r.err(format!("the document must not contain \"{bad}\" separators"));
+        }
+    }
 }
 
 // ---------------------------------------------------------------- C02
@@ -893,5 +1119,24 @@ fn c12(r: &mut Report, input: &Value, o: &Value, reg: &Registry) {
         for e in es {
             r.err(format!("graph: {e}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOC: &str = "subject_definitions:\n<Subject 1> is the Scene (a porch) in <Picture 1>.\n<Subject 2> is the Character (Claire) in <Picture 2>.\n\nsummary:\nClaire faces her mother.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - layout.\n\ndetailed_description:\n[Shot 1] Visual references: porch <Subject 1>. A wide shot.\n[Shot 2] At 00:04.500, a close-up. Claire says, <d>[English] Don't pretend you forgot.</d>\n\noverall_soundscape:\nwind, footsteps.\n\nnon_diegetic_music:\nN/A\n";
+
+    #[test]
+    fn h3_text_parts() {
+        let s: Vec<&str> = h3_text_sections(DOC).iter().map(|x| x.2).collect();
+        assert_eq!(s, H3_SECTIONS);
+        let dd_start = DOC.find("detailed_description:").unwrap();
+        assert_eq!(h3_text_shots(&DOC[dd_start..]), vec![(1, None), (2, Some(4.5))]);
+        assert_eq!(h3_text_shots("x: see [Shot 1] here\n[Shot 1] A.\n"), vec![(1, None)]);
+        assert_eq!(h3_text_lines(DOC), vec!["Don't pretend you forgot.".to_string()]);
+        assert_eq!(tag_numbers(DOC, "Picture"), vec![1, 2]);
+        assert!((speech_seconds(&h3_text_lines(DOC)) - 4.0 / 2.7).abs() < 1e-9);
     }
 }
