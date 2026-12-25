@@ -8,6 +8,7 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2021-0b1f3a?logo=rust" alt="Rust 2021" /></a>
   <a href="cinema-model/requirements.txt"><img src="https://img.shields.io/badge/PyTorch-2.14-0b1f3a?logo=pytorch" alt="PyTorch 2.14" /></a>
   <a href="docs/index.rst"><img src="https://img.shields.io/badge/docs-Sphinx-0b1f3a" alt="文档" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-ANet_Open_Source-0b1f3a" alt="许可证：ANet Open Source License" /></a>
 </p>
 
 <p align="center">
@@ -122,6 +123,7 @@ Cinema-9B 是制作规划模型，不是对话模型。每次请求指定一项�
 | V0.2 数据 | 38,321 条样本（训练 36,913 条，留出 1,408 条）；教师示范，经修复与评审 |
 | V0.2 训练 | 六张计算卡，1,230 步；留出集损失 1.690 → 0.937 |
 | 上下文 | 输入最长约 19,000 个标记，输出最长约 12,000 个标记 |
+| 获取方式 | 权重、适配器与检查点不开源；授权联系 hi@anet0.com |
 
 ## 快速开始
 
@@ -159,7 +161,7 @@ cp deploy/forge.example.toml forge.toml
 
 ### 4. 试用模型
 
-打开 **Model test**，选择基座、适配器或检查点，运行一条留出样本或自行组织请求。页面实时显示输出，给出首个标记时间、解码速度与每分钟标记数，并检查结果：JSON 解析、校验错误与警告、字段结构以及渲染后的提示词。
+打开 **Model test**，选择基座、适配器或检查点（自行训练的，或经授权获得的 Cinema-9B），运行一条留出样本或自行组织请求。页面实时显示输出，给出首个标记时间、解码速度与每分钟标记数，并检查结果：JSON 解析、校验错误与警告、字段结构以及渲染后的提示词。
 
 <p align="center">
   <img src="docs/_static/readme/forge-model-test.png" alt="Cinema Forge 的 Model test 页面：MiniMax H3 请求、实时速度与流式输出" width="90%" />
@@ -186,7 +188,7 @@ reply = client.chat.completions.create(
 recipe = reply.choices[0].message.content   # one JSON object
 ```
 
-结果随后经过 `cinema_ir::validate::validate`；C01、C11 与 C12 的输出再分别经过 H3 渲染、`compile::resolve_selection` 与执行图编译。推理平台提供 Cinema-9B 之前，同样的请求可以通过 Forge 的测试接口（`POST /api/v1/test/runs`）执行。请求字段、任务输入、后续处理与部署规格见 **[使用 Cinema-9B](docs/topics/usage.rst)**。
+结果随后经过 `cinema_ir::validate::validate`；C01、C11 与 C12 的输出再分别经过 H3 渲染、`compile::resolve_selection` 与执行图编译。推理平台提供 Cinema-9B 之前，同样的请求可以通过 Forge 的测试接口（`POST /api/v1/test/runs`）执行。Cinema-9B 本身仅经授权提供（hi@anet0.com）。请求字段、任务输入、后续处理与部署规格见 **[使用 Cinema-9B](docs/topics/usage.rst)**。
 
 ## 仓库结构
 
@@ -230,6 +232,10 @@ sphinx-build -b html docs docs/_build/html
 ## 参与贡献
 
 欢迎提交 Issue 与 Pull Request。涉及设计的修改，请从 [`docs/`](docs) 中的相应章节与[设计原文](docs/proposal/index.rst)出发，说明修改与原设计的关系。
+
+## 许可证
+
+CinemaOS 的源代码与文档以 [ANet Open Source License](LICENSE)（在 Apache License 2.0 基础上附加条件）发布：允许商业使用，包括集成到自己的产品中、在自己的基础设施上运行；以多租户托管服务的形式向他人提供 CinemaOS 制作服务，须取得商业许可。Cinema-9B（权重、适配器与检查点）及其训练与评测数据不开源。商业许可与模型授权请联系 hi@anet0.com。
 
 ## 致谢
 

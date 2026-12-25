@@ -8,6 +8,7 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2021-0b1f3a?logo=rust" alt="Rust 2021" /></a>
   <a href="cinema-model/requirements.txt"><img src="https://img.shields.io/badge/PyTorch-2.14-0b1f3a?logo=pytorch" alt="PyTorch 2.14" /></a>
   <a href="docs/index.rst"><img src="https://img.shields.io/badge/docs-Sphinx-0b1f3a" alt="Documentation" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-ANet_Open_Source-0b1f3a" alt="License: ANet Open Source License" /></a>
 </p>
 
 <p align="center">
@@ -122,6 +123,7 @@ Cinema-9B is a planning model, not a chat model. Each request names one task and
 | V0.2 data | 38,321 samples (36,913 train, 1,408 held out); teacher demonstrations with repair and judging |
 | V0.2 training | Six GPUs, 1,230 steps; held-out loss 1.690 → 0.937 |
 | Context | Inputs up to about 19,000 tokens, outputs up to about 12,000 tokens |
+| Availability | Weights, adapters and checkpoints are not open source; authorization: hi@anet0.com |
 
 ## Quick start
 
@@ -159,7 +161,7 @@ The console covers the registry, datasets, training, evaluation and model testin
 
 ### 4. Try a model
 
-Open **Model test**, choose the base model, an adapter or a checkpoint, and run a held-out sample or compose a request. The page streams the output and reports time to first token, decode speed and tokens per minute, then checks the result: JSON parsing, validator errors and warnings, field structure and the rendered prompt.
+Open **Model test**, choose the base model, an adapter or a checkpoint (one you trained, or an authorized Cinema-9B release), and run a held-out sample or compose a request. The page streams the output and reports time to first token, decode speed and tokens per minute, then checks the result: JSON parsing, validator errors and warnings, field structure and the rendered prompt.
 
 <p align="center">
   <img src="docs/_static/readme/forge-model-test.png" alt="Cinema Forge Model test page: a composed MiniMax H3 request, live speed and the streamed output" width="90%" />
@@ -186,7 +188,7 @@ reply = client.chat.completions.create(
 recipe = reply.choices[0].message.content   # one JSON object
 ```
 
-The result then goes through `cinema_ir::validate::validate`; C01, C11 and C12 outputs continue through the H3 renderer, `compile::resolve_selection` and the execution-graph compiler. Until the inference platform serves Cinema-9B, the same request runs through the Forge test API (`POST /api/v1/test/runs`). Request fields, task inputs, post-processing and deployment requirements are in **[Using Cinema-9B](docs/topics/usage.rst)**.
+The result then goes through `cinema_ir::validate::validate`; C01, C11 and C12 outputs continue through the H3 renderer, `compile::resolve_selection` and the execution-graph compiler. Until the inference platform serves Cinema-9B, the same request runs through the Forge test API (`POST /api/v1/test/runs`). Cinema-9B itself is available by authorization only (hi@anet0.com). Request fields, task inputs, post-processing and deployment requirements are in **[Using Cinema-9B](docs/topics/usage.rst)**.
 
 ## Repository layout
 
@@ -230,6 +232,10 @@ The first-generation acceptance task is a fully automated 60–90 second short f
 ## Contributing
 
 Issues and pull requests are welcome. For design changes, start from the relevant chapter under [`docs/`](docs) and the original [proposals](docs/proposal/index.rst), and describe the change against them.
+
+## License
+
+The CinemaOS source code and documentation are released under the [ANet Open Source License](LICENSE), a modified Apache License 2.0. Commercial use is permitted, including inside your own products and on your own infrastructure; operating CinemaOS as a multi-tenant hosted production service requires a commercial license. Cinema-9B (weights, adapters and checkpoints) and the datasets used to train and evaluate it are not open source. For a commercial license or model authorization, contact hi@anet0.com.
 
 ## Acknowledgements
 

@@ -3,6 +3,10 @@
 
 本章说明如何调用 Cinema-9B：请求格式、十二项任务、输入与输出的处理、在 Cinema Forge 中试用，以及在推理平台上部署时需要满足的接口规格。任务协议的完整定义见 :doc:`cinema-9b`，校验与编译见 :doc:`cinema-ir`，训练控制台见 :doc:`forge`。
 
+.. note::
+
+   Cinema-9B 的权重、LoRA 适配器与检查点不开源，不随本仓库发布，也不适用仓库的开源许可证；使用、部署与分发须取得书面授权，联系 hi@anet0.com。仓库中的代码与文档以 ANet Open Source License 发布，见仓库根目录的 ``LICENSE``。
+
 定位
 ----
 

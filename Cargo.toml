@@ -6,6 +6,7 @@ members = ["cinema-ir", "cinema-forge"]
 version = "0.1.0"
 edition = "2021"
 repository = "https://github.com/ANetResearch/CinemaOS"
+license-file = "LICENSE"
 
 [profile.release]
 opt-level = 3

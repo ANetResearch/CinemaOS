@@ -3,6 +3,7 @@ name = "cinema-ir"
 description = "Cinema IR protocol types, family descriptors, registry protocol, compilers and validators"
 version.workspace = true
 edition.workspace = true
+license-file.workspace = true
 publish = false
 
 [dependencies]

@@ -3,6 +3,7 @@ name = "cinema-forge"
 description = "Cinema-9B training console: registry, dataset construction, training and evaluation jobs, with a web UI and a JSON API"
 version.workspace = true
 edition.workspace = true
+license-file.workspace = true
 publish = false
 
 [[bin]]
