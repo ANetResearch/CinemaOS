@@ -56,7 +56,11 @@ impl Server {
         let status = resp.status();
         let text = resp.text().await.map_err(|e| Failure::Again(format!("answer: {e}")))?;
         if status.is_success() {
-            return serde_json::from_str(&text).map_err(|e| Failure::Final(format!("answer: {e}")));
+            let v: Value = serde_json::from_str(&text).map_err(|e| Failure::Final(format!("answer: {e}")))?;
+            return match cut_off(&v) {
+                Some(why) => Err(Failure::Again(format!("the answer was cut off: {why}"))),
+                None => Ok(v),
+            };
         }
         let why = format!("HTTP {status}: {}", text.chars().take(300).collect::<String>());
         Err(if status.is_server_error() || status.as_u16() == 429 { Failure::Again(why) } else { Failure::Final(why) })
@@ -105,6 +109,12 @@ impl Server {
             .filter_map(|m| Some((m["id"].as_str()?.to_string(), m["root"].as_str().unwrap_or("").to_string())))
             .collect())
     }
+}
+
+/// Why the server ended an answer before the model did. A server that stops answers the requests it
+/// is working on with what they have so far, status 200 and the finish reason `abort`.
+fn cut_off(v: &Value) -> Option<&str> {
+    v.pointer("/choices/0/finish_reason").and_then(Value::as_str).filter(|r| !matches!(*r, "stop" | "length"))
 }
 
 /// The same directory, however it is written.
@@ -278,11 +288,12 @@ mod tests {
         now: usize,
         most: usize,
         forgot: bool,
+        aborted: bool,
     }
     type Shared = Arc<Mutex<Fake>>;
 
     async fn chat(State(f): State<Shared>, Json(b): Json<Value>) -> (StatusCode, Json<Value>) {
-        let (first, forget) = {
+        let (first, forget, abort) = {
             let mut f = f.lock().unwrap();
             f.asked.push(b.clone());
             f.now += 1;
@@ -290,7 +301,10 @@ mod tests {
             // Once, in the middle of run-1, the server behaves as after a restart.
             let forget = b["model"] == "run-1" && !f.forgot && f.asked.len() >= 9;
             f.forgot |= forget;
-            (f.asked.len() == 1, forget)
+            // Once, an answer is cut off as by a server that stops.
+            let abort = !f.aborted && f.asked.len() == 3;
+            f.aborted |= abort;
+            (f.asked.len() == 1, forget, abort)
         };
         // Counted down also when the client abandons the request and the handler is dropped.
         struct Leave(Shared);
@@ -308,8 +322,11 @@ mod tests {
         if forget {
             return (StatusCode::NOT_FOUND, Json(json!({"message": "the model `run-1` does not exist"})));
         }
+        if abort {
+            return (StatusCode::OK, Json(json!({"choices": [{"message": {"content": "{\"by\":"}, "finish_reason": "abort"}], "usage": {"completion_tokens": 2}})));
+        }
         let text = format!("<think></think>\n{{\"by\":{}}}", b["model"]);
-        (StatusCode::OK, Json(json!({"choices": [{"message": {"content": text}}], "usage": {"completion_tokens": 7}})))
+        (StatusCode::OK, Json(json!({"choices": [{"message": {"content": text}, "finish_reason": "stop"}], "usage": {"completion_tokens": 7}})))
     }
 
     async fn serve(f: Shared) -> String {
@@ -346,13 +363,15 @@ mod tests {
         run(&cfg, None, &dir, Arc::default(), || ()).await.unwrap();
         let rows = lines(&dir.join("predictions.jsonl"));
         assert_eq!(rows.len(), 18);
+        // The answer that was cut off is not kept; its request came again.
+        assert!(rows.iter().all(|r| r["text"] != "{\"by\":"));
         assert!(rows.iter().any(|r| r["model"] == "base" && r["text"] == "{\"by\":\"qwen\"}"));
         assert_eq!(rows.iter().filter(|r| r["model"] == "run-1" && r["text"] == "{\"by\":\"run-1\"}").count(), 6);
         // The server already holds run-9's adapter as t9: it is used under that name, not loaded again.
         assert_eq!(rows.iter().filter(|r| r["model"] == "run-9" && r["text"] == "{\"by\":\"t9\"}").count(), 6);
         let f = f.lock().unwrap();
         // Never more than four at once; the one refused at first and the lost run-1 come again.
-        assert!(f.forgot && f.most == 4 && f.asked.len() >= 19, "forgot {} most {} asked {}", f.forgot, f.most, f.asked.len());
+        assert!(f.forgot && f.aborted && f.most == 4 && f.asked.len() >= 20, "forgot {} most {} asked {}", f.forgot, f.most, f.asked.len());
         // run-1 is loaded again after the loss and handed back both times.
         let run1 = "/runs/1/adapter".to_string();
         assert_eq!((f.loaded.as_slice(), f.unloaded.as_slice()), (&[run1.clone(), run1][..], &["run-1".to_string(), "run-1".to_string()][..]));
