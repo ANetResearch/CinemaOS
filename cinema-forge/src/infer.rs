@@ -80,11 +80,22 @@ impl Server {
         bail!("{ATTEMPTS} attempts: {last}")
     }
 
-    /// The names the server answers to.
-    async fn names(&self, cancel: &AtomicBool) -> Result<HashSet<String>> {
+    /// The names the server answers to, each with the directory it was loaded from (`root`).
+    async fn names(&self, cancel: &AtomicBool) -> Result<Vec<(String, String)>> {
         let v = self.ask("/v1/models", None, cancel).await?;
-        Ok(v["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(String::from)).collect())
+        Ok(v["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| Some((m["id"].as_str()?.to_string(), m["root"].as_str().unwrap_or("").to_string())))
+            .collect())
     }
+}
+
+/// The same directory, however it is written.
+fn same_dir(a: &str, b: &str) -> bool {
+    let canon = |s: &str| std::fs::canonicalize(s).unwrap_or_else(|_| Path::new(s.trim_end_matches('/')).to_path_buf());
+    !a.is_empty() && !b.is_empty() && canon(a) == canon(b)
 }
 
 /// The request for one prompt, with the decoding of `eval.json`.
@@ -138,44 +149,41 @@ pub async fn run(cfg: &InferenceCfg, key: Option<String>, out: &Path, cancel: Ar
     let append = |p: &Path| std::fs::OpenOptions::new().create(true).append(true).open(p);
     let sink = Arc::new(Mutex::new(Sink { out: append(&shard)?, metrics: append(&out.join("metrics.jsonl"))?, done: have.len() }));
 
-    let mut listed = server.names(&cancel).await?;
-    let mut lent = vec![];
-    let mut work = vec![];
+    // One model at a time, so that at most one adapter of ours occupies the server at once.
     let models = eval["models"].as_array().cloned().unwrap_or_default();
-    let mut ready = Ok(());
     for m in &models {
         let name = m["name"].as_str().unwrap_or("").to_string();
+        let todo: Vec<&Value> = prompts.iter().filter(|p| !have.contains(&(name.clone(), p["id"].as_str().unwrap_or("").to_string()))).collect();
+        if todo.is_empty() {
+            continue;
+        }
+        let mut lent = None;
         let served = match m["adapter"].as_str() {
             None => cfg.base_model.clone(),
             Some(dir) => {
-                if !listed.contains(&name) {
-                    if let Err(e) = server.ask("/v1/load_lora_adapter", Some(&json!({"lora_name": name, "lora_path": dir})), &cancel).await {
-                        ready = Err(anyhow!("the inference server does not take adapter {name}: {e}"));
-                        break;
-                    }
-                    listed.insert(name.clone());
-                    lent.push(name.clone());
+                let listed = server.names(&cancel).await?;
+                // An adapter the server already holds, under our name or loaded from the same directory.
+                if let Some((id, _)) = listed.iter().find(|(id, root)| *id == name || same_dir(root, dir)) {
+                    id.clone()
+                } else {
+                    server
+                        .ask("/v1/load_lora_adapter", Some(&json!({"lora_name": name, "lora_path": dir})), &cancel)
+                        .await
+                        .map_err(|e| anyhow!("the inference server does not take adapter {name}: {e}"))?;
+                    lent = Some(name.clone());
+                    name.clone()
                 }
-                name.clone()
             }
         };
-        for p in &prompts {
-            let id = p["id"].as_str().unwrap_or("").to_string();
-            if !have.contains(&(name.clone(), id.clone())) {
-                work.push((name.clone(), id, request(&eval, &served, &p["messages"], cfg.json_object)));
+        let work = todo.iter().map(|p| (name.clone(), p["id"].as_str().unwrap_or("").to_string(), request(&eval, &served, &p["messages"], cfg.json_object))).collect();
+        let result = answer_all(&server, cfg.concurrency.max(1), work, &sink, &cancel, &progress).await;
+        if let Some(name) = lent {
+            if let Err(e) = server.ask("/v1/unload_lora_adapter", Some(&json!({"lora_name": name})), &AtomicBool::new(false)).await {
+                tracing::warn!("adapter {name} stays loaded on the inference server: {e}");
             }
         }
+        result?;
     }
-    let result = match ready {
-        Ok(()) => answer_all(&server, cfg.concurrency.max(1), work, &sink, &cancel, progress).await,
-        Err(e) => Err(e),
-    };
-    for name in lent {
-        if let Err(e) = server.ask("/v1/unload_lora_adapter", Some(&json!({"lora_name": name})), &AtomicBool::new(false)).await {
-            tracing::warn!("adapter {name} stays loaded on the inference server: {e}");
-        }
-    }
-    result?;
     std::fs::copy(&shard, out.join("predictions.jsonl"))?;
     Ok(())
 }
@@ -255,7 +263,7 @@ mod tests {
 
     async fn serve(f: Shared) -> String {
         let app = Router::new()
-            .route("/v1/models", get(|| async { Json(json!({"data": [{"id": "qwen"}]})) }))
+            .route("/v1/models", get(|| async { Json(json!({"data": [{"id": "qwen", "root": "/models/qwen"}, {"id": "t9", "root": "/runs/9/adapter/", "parent": "qwen"}]})) }))
             .route("/v1/chat/completions", post(chat))
             .route("/v1/load_lora_adapter", post(|State(f): State<Shared>, Json(b): Json<Value>| async move {
                 f.lock().unwrap().loaded.push(b["lora_path"].as_str().unwrap().into());
@@ -273,12 +281,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prompts_are_answered_at_once_and_a_second_run_asks_only_for_the_rest() {
+    async fn prompts_are_answered_at_once_held_adapters_are_reused_and_a_second_run_asks_only_for_the_rest() {
         let dir = std::env::temp_dir().join(format!("forge-infer-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let prompts: String = (0..6).map(|i| json!({"id": format!("p{i}"), "messages": [{"role": "user", "content": "x"}]}).to_string() + "\n").collect();
         std::fs::write(dir.join("prompts.jsonl"), prompts).unwrap();
-        let eval = json!({"max_new_tokens": 64, "generation": null, "models": [{"name": "base", "adapter": null}, {"name": "run-1", "adapter": "/runs/1/adapter"}]});
+        let eval = json!({"max_new_tokens": 64, "generation": null, "models": [{"name": "base", "adapter": null}, {"name": "run-1", "adapter": "/runs/1/adapter"}, {"name": "run-9", "adapter": "/runs/9/adapter"}]});
         std::fs::write(dir.join("eval.json"), eval.to_string()).unwrap();
         // One answer is there from a run that was interrupted.
         std::fs::write(dir.join(SHARD), "{\"id\":\"p0\",\"model\":\"base\",\"text\":\"old\",\"tokens\":1,\"seconds\":1}\n").unwrap();
@@ -286,12 +294,14 @@ mod tests {
         let cfg = InferenceCfg { base_url: serve(f.clone()).await, base_model: "qwen".into(), concurrency: 4, ..Default::default() };
         run(&cfg, None, &dir, Arc::default(), || ()).await.unwrap();
         let rows = lines(&dir.join("predictions.jsonl"));
-        assert_eq!(rows.len(), 12);
+        assert_eq!(rows.len(), 18);
         assert!(rows.iter().any(|r| r["model"] == "base" && r["text"] == "{\"by\":\"qwen\"}"));
         assert_eq!(rows.iter().filter(|r| r["model"] == "run-1" && r["text"] == "{\"by\":\"run-1\"}").count(), 6);
+        // The server already holds run-9's adapter as t9: it is used under that name, not loaded again.
+        assert_eq!(rows.iter().filter(|r| r["model"] == "run-9" && r["text"] == "{\"by\":\"t9\"}").count(), 6);
         let f = f.lock().unwrap();
-        // 11 answers and the one refused at first; never more than four at once.
-        assert_eq!((f.asked.len(), f.most), (12, 4));
+        // 17 answers and the one refused at first; never more than four at once.
+        assert_eq!((f.asked.len(), f.most), (18, 4));
         assert_eq!((f.loaded.as_slice(), f.unloaded.as_slice()), (&["/runs/1/adapter".to_string()][..], &["run-1".to_string()][..]));
         assert_eq!(f.asked[0]["chat_template_kwargs"]["enable_thinking"], false);
         std::fs::remove_dir_all(&dir).unwrap();
