@@ -57,6 +57,17 @@ impl Teacher {
     /// Like [`Teacher::chat`], with the user content given as a string or as an array of
     /// OpenAI content parts (text and `image_url` parts).
     pub async fn chat_content(&self, system: &str, user: Value, effort: &str, max_tokens: u32) -> Result<String> {
+        // JSON output mode requires the word "JSON" in an input message; some gateways do not
+        // count the system message, so the user content always states it.
+        const NOTE: &str = "\n\n输出格式：一个 JSON 对象。";
+        let user = match user {
+            Value::String(s) if !s.contains("JSON") => Value::String(s + NOTE),
+            Value::Array(mut parts) if !parts.iter().any(|p| p["text"].as_str().is_some_and(|t| t.contains("JSON"))) => {
+                parts.push(json!({"type": "text", "text": NOTE.trim()}));
+                Value::Array(parts)
+            }
+            other => other,
+        };
         let _permit = self.sem.acquire().await?;
         let body = json!({
             "model": self.cfg.model,
