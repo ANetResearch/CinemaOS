@@ -174,11 +174,19 @@ pub struct EvalParams {
     pub per_task: usize,
     #[serde(default = "d_new_tokens")]
     pub max_new_tokens: usize,
+    /// Padded tokens (prompt + max_new_tokens) per generation batch.
+    #[serde(default = "d_batch_tokens")]
+    pub batch_tokens: usize,
+    /// Decoding options passed to generation: do_sample, temperature, top_p, top_k,
+    /// repetition_penalty, seed. Default: greedy decoding.
+    #[serde(default)]
+    pub generation: Option<Value>,
     #[serde(default = "d1")]
     pub gpus: usize,
 }
 fn d_per_task() -> usize { 24 }
-fn d_new_tokens() -> usize { 6144 }
+fn d_new_tokens() -> usize { 12288 }
+fn d_batch_tokens() -> usize { 196608 }
 
 fn reserved(ctx: &Ctx) -> Vec<(u32, String)> {
     let jobs = ctx.with_db(|c| db::jobs(c, None, 500)).unwrap_or_default();
@@ -257,7 +265,7 @@ pub fn start_eval(ctx: Arc<Ctx>, p: EvalParams) -> Result<String> {
     }
     let cfg = json!({
         "base_model": ctx.cfg.base_model, "prompts": out.join("prompts.jsonl"), "out_dir": out,
-        "models": models, "max_new_tokens": p.max_new_tokens,
+        "models": models, "max_new_tokens": p.max_new_tokens, "batch_tokens": p.batch_tokens, "generation": p.generation,
     });
     std::fs::write(out.join("eval.json"), serde_json::to_vec_pretty(&cfg)?)?;
     ctx.try_db(|c| db::insert_job(c, &job_id, "eval", &p.name, &serde_json::to_value(&p)?, &out.display().to_string()))?;

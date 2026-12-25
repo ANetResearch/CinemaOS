@@ -58,6 +58,16 @@ def main():
     max_new = int(cfg.get("max_new_tokens", 6144))
     budget = int(cfg.get("batch_tokens", 98304))
     im_end = tok.convert_tokens_to_ids("<|im_end|>")
+    # Decoding: greedy unless the config asks for sampling.
+    opts = dict(cfg.get("generation") or {})
+    decoding = {"do_sample": bool(opts.get("do_sample", False))}
+    if decoding["do_sample"]:
+        for k in ("temperature", "top_p", "top_k"):
+            if opts.get(k) is not None:
+                decoding[k] = opts[k]
+        torch.manual_seed(int(opts.get("seed", 0)) + rank)
+    if opts.get("repetition_penalty") is not None:
+        decoding["repetition_penalty"] = float(opts["repetition_penalty"])
     shard = os.path.join(out_dir, f"predictions.rank{rank}.jsonl")
     done_ids = set()
     if os.path.exists(shard):
@@ -92,7 +102,7 @@ def main():
             enc = tok([texts[p["id"]] for p in batch], return_tensors="pt", padding=True, add_special_tokens=False).to(device)
             t0 = time.time()
             with torch.no_grad():
-                gen = model.generate(**enc, max_new_tokens=max_new, do_sample=False, eos_token_id=[im_end, tok.eos_token_id], pad_token_id=tok.pad_token_id)
+                gen = model.generate(**enc, max_new_tokens=max_new, eos_token_id=[im_end, tok.eos_token_id], pad_token_id=tok.pad_token_id, **decoding)
             dt = time.time() - t0
             new = gen[:, enc["input_ids"].shape[1]:]
             for p, row in zip(batch, new):
