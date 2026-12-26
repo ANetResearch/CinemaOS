@@ -197,6 +197,7 @@ recipe = reply.choices[0].message.content   # one JSON object
 |:--|:--|
 | [`cinema-ir/`](cinema-ir) | Rust 库：协议类型、Cinema Validator、H3 渲染、确定性解析与编译 |
 | [`cinema-forge/`](cinema-forge) | Rust 服务：网页界面与接口、数据集构建、任务调度、评测、模型试用 |
+| [`cinema-studio/`](cinema-studio) | Rust 工具：经由 Cinema-9B、媒体服务与 FFmpeg，由简报产出短片 |
 | [`cinema-model/`](cinema-model) | Python：LoRA 监督微调、批量生成、测试服务 |
 | [`cinema-datasets/`](cinema-datasets) | C01–C12 的教师模板与种子词表 |
 | [`cinema-registry/`](cinema-registry) | 模型家族描述与注册规则 |
@@ -216,7 +217,8 @@ sphinx-build -b html docs docs/_build/html
 |:--|:--|
 | [概述](docs/intro/overview.rst)与[总体架构](docs/intro/architecture.rst) | CinemaOS 是什么，各部分如何衔接 |
 | [Cinema-9B](docs/topics/cinema-9b.rst) 与 [Cinema IR](docs/topics/cinema-ir.rst) | 任务协议、校验与编译 |
-| [使用 Cinema-9B](docs/topics/usage.rst) | 请求格式、任务输入、后续处理与部署规格 |
+| [使用 Cinema-9B](docs/topics/usage.rst) | 请求格式、解码与输出上限、任务输入、后续处理与部署规格 |
+| [制作工具](docs/topics/studio.rst) | 从简报到成片：剧本、分镜、参考图、片段与制作记录 |
 | [Cinema Forge](docs/topics/forge.rst) | 控制台、接口、数据、训练、评测与模型试用 |
 | [V0.2](docs/topics/v02-record.rst) 与 [V0.1](docs/topics/v01-record.rst) 训练记录 | 数据、配置、评测与已知局限 |
 | [设计原文](docs/proposal/index.rst) | CinemaOS 与 Cinema-9B 的原始设计文档 |

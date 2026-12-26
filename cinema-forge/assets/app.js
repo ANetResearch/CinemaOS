@@ -215,7 +215,7 @@ pages.runs = async () => {
 pages.evals = async () => {
   const [e, d, r] = await Promise.all([api("/evals"), api("/datasets"), api("/runs")]);
   const done = r.runs.filter((x) => x.status === "succeeded");
-  const def = { name: "v0.1-vs-base", dataset_id: d.datasets[0]?.id || "", models: ["base", ...(done[0] ? [done[0].id] : [])], per_task: 24, max_new_tokens: 12288, batch_tokens: 196608, gpus: 4 };
+  const def = { name: "v0.1-vs-base", dataset_id: d.datasets[0]?.id || "", models: ["base", ...(done[0] ? [done[0].id] : [])], per_task: 24, policy: "production", max_new_tokens: 12288, batch_tokens: 196608, gpus: 4 };
   let html = `<h1>Evaluation</h1><p class="sub">Outputs are generated on the held-out evaluation split and scored with Cinema Validator: JSON validity rate, validator pass rate and errors per output. For C11, agreement with the teacher's selection is also reported.</p>`;
   for (const ev of e.evals) {
     const models = Object.keys(ev.report.models || {});
@@ -691,7 +691,7 @@ pages.api = async () => {
     ["GET", "/api/v1/runs", "List of training jobs"],
     ["POST", "/api/v1/runs", "Start a training run; for the body, see the default parameters on the Training page"],
     ["GET", "/api/v1/evals", "Evaluation reports and evaluation jobs"],
-    ["POST", "/api/v1/evals", "Start an evaluation; body {name, dataset_id, models, per_task, counts, max_new_tokens, batch_tokens, generation, gpus}"],
+    ["POST", "/api/v1/evals", "Start an evaluation; body {name, dataset_id, models, per_task, counts, policy, max_new_tokens, batch_tokens, generation, gpus, backend}; policy production (per-task caps, one retry at the cap) or fixed (max_new_tokens)"],
     ["POST", "/api/v1/validate", "Run Cinema Validator; body {task, input, output}"],
     ["POST", "/api/v1/compile/h3", "Render an H3PromptSchema object as six-section text; body {output}"],
     ["POST", "/api/v1/resolve/selection", "Resolve a C11 selection into weight, sampling and canvas values; body {selection, need}"],

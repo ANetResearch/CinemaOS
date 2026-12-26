@@ -197,6 +197,7 @@ The result then goes through `cinema_ir::validate::validate`; C01, C11 and C12 o
 |:--|:--|
 | [`cinema-ir/`](cinema-ir) | Rust library: protocol types, Cinema Validator, H3 renderer, deterministic resolution and compilation |
 | [`cinema-forge/`](cinema-forge) | Rust service: web console and API, dataset builder, job scheduling, evaluation, model testing |
+| [`cinema-studio/`](cinema-studio) | Rust tool: produces a short film from a brief through Cinema-9B, the media service and FFmpeg |
 | [`cinema-model/`](cinema-model) | Python: LoRA supervised fine-tuning, batch generation, test server |
 | [`cinema-datasets/`](cinema-datasets) | Teacher templates for C01–C12 and seed vocabularies |
 | [`cinema-registry/`](cinema-registry) | Model family descriptors and registry rules |
@@ -216,7 +217,8 @@ sphinx-build -b html docs docs/_build/html
 |:--|:--|
 | [Overview](docs/intro/overview.rst) and [architecture](docs/intro/architecture.rst) | What CinemaOS is and how the parts connect |
 | [Cinema-9B](docs/topics/cinema-9b.rst) and [Cinema IR](docs/topics/cinema-ir.rst) | Task protocol, validation and compilation |
-| [Using Cinema-9B](docs/topics/usage.rst) | Request format, task inputs, post-processing, deployment requirements |
+| [Using Cinema-9B](docs/topics/usage.rst) | Request format, decoding and output caps, task inputs, post-processing, deployment requirements |
+| [Production tool](docs/topics/studio.rst) | From brief to film: script, storyboard, reference pictures, clips and the production record |
 | [Cinema Forge](docs/topics/forge.rst) | Console, API, data, training, evaluation and model testing |
 | [V0.2](docs/topics/v02-record.rst) and [V0.1](docs/topics/v01-record.rst) training records | Data, configuration, evaluation and known limits |
 | [Proposals](docs/proposal/index.rst) | The original CinemaOS and Cinema-9B design documents |

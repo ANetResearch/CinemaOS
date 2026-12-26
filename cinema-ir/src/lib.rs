@@ -4,6 +4,7 @@
 //! See docs/topics/cinema-ir.rst and docs/topics/cinema-9b.rst.
 
 pub mod compile;
+pub mod decode;
 pub mod family;
 pub mod h3;
 pub mod registry;

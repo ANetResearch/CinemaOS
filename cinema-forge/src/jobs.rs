@@ -191,6 +191,11 @@ pub struct EvalParams {
     /// `gpus` cards). Default: "http" when a server is configured.
     #[serde(default)]
     pub backend: Option<String>,
+    /// Decoding: "production" (HTTP only, the default there) gives each task its own output cap and
+    /// asks once more with a repetition penalty when an answer reaches it (`cinema_ir::decode`);
+    /// "fixed" asks once with `max_new_tokens` for every prompt, as the local backend always does.
+    #[serde(default)]
+    pub policy: Option<String>,
 }
 fn d_per_task() -> usize { 24 }
 fn d_new_tokens() -> usize { 12288 }
@@ -241,6 +246,12 @@ pub fn start_eval(ctx: Arc<Ctx>, mut p: EvalParams) -> Result<String> {
         Some(b) => return Err(anyhow!("unknown backend {b}: http or local")),
     };
     p.backend = Some(if http { "http" } else { "local" }.into());
+    p.policy = Some(match (p.policy.as_deref(), http) {
+        (None | Some("production"), true) => "production".into(),
+        (None | Some("fixed"), _) => "fixed".into(),
+        (Some("production"), false) => return Err(anyhow!("the production policy needs the http backend")),
+        (Some(x), _) => return Err(anyhow!("unknown policy {x}: production or fixed")),
+    });
     let ds = dataset_dir(&ctx, &p.dataset_id)?;
     let job_id = new_id("eval");
     let out = ctx.cfg.dir("evals").join(&job_id);
@@ -296,6 +307,7 @@ pub fn start_eval(ctx: Arc<Ctx>, mut p: EvalParams) -> Result<String> {
     let cfg = json!({
         "base_model": ctx.cfg.base_model, "prompts": out.join("prompts.jsonl"), "out_dir": out,
         "models": models, "max_new_tokens": p.max_new_tokens, "batch_tokens": p.batch_tokens, "generation": p.generation,
+        "policy": p.policy,
     });
     std::fs::write(out.join("eval.json"), serde_json::to_vec_pretty(&cfg)?)?;
     ctx.try_db(|c| db::insert_job(c, &job_id, "eval", &p.name, &serde_json::to_value(&p)?, &out.display().to_string()))?;
@@ -579,6 +591,10 @@ fn score_eval_inner(ctx: &Ctx, id: &str, ds_id: &str, out: &Path) -> Result<()> 
         c11_n: u64,
         gen_tokens: u64,
         seconds: f64,
+        /// First answers that reached the cap (asked again under the production policy).
+        first_at_cap: u64,
+        /// Final answers that reached the cap.
+        final_at_cap: u64,
     }
     let mut acc: BTreeMap<String, BTreeMap<String, Acc>> = BTreeMap::new();
     let mut detail = String::new();
@@ -597,6 +613,9 @@ fn score_eval_inner(ctx: &Ctx, id: &str, ds_id: &str, out: &Path) -> Result<()> 
             a.n += 1;
             a.gen_tokens += p["tokens"].as_u64().unwrap_or(0);
             a.seconds += p["seconds"].as_f64().unwrap_or(0.0);
+            let at_cap = p["finish"] == "length";
+            a.first_at_cap += u64::from(at_cap || p["retried"] == true);
+            a.final_at_cap += u64::from(at_cap);
             if strict.is_some() {
                 a.json_strict += 1;
             }
@@ -641,6 +660,8 @@ fn score_eval_inner(ctx: &Ctx, id: &str, ds_id: &str, out: &Path) -> Result<()> 
                 "c11_model_match": if a.c11_n > 0 { Some(a.c11_model_match as f64 / a.c11_n as f64) } else { None },
                 "c11_lora_jaccard": if a.c11_n > 0 { Some(a.c11_lora_jaccard / a.c11_n as f64) } else { None },
                 "tokens_per_second": if a.seconds > 0.0 { a.gen_tokens as f64 / a.seconds } else { 0.0 },
+                "first_at_cap": a.first_at_cap,
+                "final_at_cap": a.final_at_cap,
             }));
         }
         table.insert(m.clone(), Value::Object(t));

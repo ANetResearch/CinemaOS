@@ -8,9 +8,15 @@
 //!
 //! The predictions have the form `generate.py` writes, so scoring does not know the difference.
 //! `seconds` is a request's share of the time: its duration over the number of requests at once.
+//!
+//! With the policy `production` (`eval.json`), each task has its own output cap and an answer that
+//! reaches it is asked for once more with a repetition penalty, as production calls do
+//! (`cinema_ir::decode`); such rows carry `retried` and the token count of the first answer. With
+//! `fixed`, every prompt has `max_new_tokens` and is asked once.
 
 use crate::config::InferenceCfg;
 use anyhow::{anyhow, bail, Result};
+use cinema_ir::decode;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::Write;
@@ -148,11 +154,17 @@ async fn serve_model(server: &Server, cfg: &InferenceCfg, m: &Value, name: &str,
     Ok((name.to_string(), Some(name.to_string())))
 }
 
+/// Whether `eval.json` asks for production decoding: caps per task and one retry at the cap.
+fn production(cfg: &Value) -> bool {
+    cfg["policy"] == "production"
+}
+
 /// The request for one prompt, with the decoding of `eval.json`.
-fn request(cfg: &Value, model: &str, messages: &Value, json_object: bool) -> Value {
+fn request(cfg: &Value, model: &str, id: &str, messages: &Value, json_object: bool) -> Value {
     let g = &cfg["generation"];
+    let cap = if production(cfg) { json!(decode::max_tokens(decode::task_of(id))) } else { cfg["max_new_tokens"].clone() };
     let mut b = json!({
-        "model": model, "messages": messages, "max_tokens": cfg["max_new_tokens"], "temperature": 0,
+        "model": model, "messages": messages, "max_tokens": cap, "temperature": 0,
         "chat_template_kwargs": {"enable_thinking": false},
     });
     if g["do_sample"] == true {
@@ -211,8 +223,15 @@ pub async fn run(cfg: &InferenceCfg, key: Option<String>, out: &Path, cancel: Ar
                 break;
             }
             let (served, lent) = serve_model(&server, cfg, m, &name, &cancel).await?;
-            let work = todo.iter().map(|p| (name.clone(), p["id"].as_str().unwrap_or("").to_string(), request(&eval, &served, &p["messages"], cfg.json_object))).collect();
-            let result = answer_all(&server, cfg.concurrency.max(1), work, &sink, &cancel, &progress).await;
+            let work = todo
+                .iter()
+                .map(|p| {
+                    let id = p["id"].as_str().unwrap_or("").to_string();
+                    let body = request(&eval, &served, &id, &p["messages"], cfg.json_object);
+                    (name.clone(), id, body)
+                })
+                .collect();
+            let result = answer_all(&server, cfg.concurrency.max(1), production(&eval), work, &sink, &cancel, &progress).await;
             if let Some(name) = lent {
                 if let Err(e) = server.ask("/v1/unload_lora_adapter", Some(&json!({"lora_name": name})), &AtomicBool::new(false)).await {
                     tracing::warn!("adapter {name} stays loaded on the inference server: {e}");
@@ -234,7 +253,9 @@ pub async fn run(cfg: &InferenceCfg, key: Option<String>, out: &Path, cancel: Ar
     Ok(())
 }
 
-async fn answer_all(server: &Arc<Server>, at_once: usize, work: Vec<(String, String, Value)>, sink: &Arc<Mutex<Sink>>, cancel: &Arc<AtomicBool>, progress: impl Fn()) -> Result<()> {
+/// Answers every request, `at_once` at a time. With `retry`, an answer that reached its cap is asked
+/// for once more with the retry penalty, unless the request already carries a penalty.
+async fn answer_all(server: &Arc<Server>, at_once: usize, retry: bool, work: Vec<(String, String, Value)>, sink: &Arc<Mutex<Sink>>, cancel: &Arc<AtomicBool>, progress: impl Fn()) -> Result<()> {
     let room = Arc::new(Semaphore::new(at_once));
     let mut tasks = JoinSet::new();
     for (model, id, body) in work {
@@ -242,9 +263,23 @@ async fn answer_all(server: &Arc<Server>, at_once: usize, work: Vec<(String, Str
         tasks.spawn(async move {
             let _permit = room.acquire().await?;
             let start = Instant::now();
-            let v = server.ask("/v1/chat/completions", Some(&body), &cancel).await.map_err(|e| anyhow!("{model}, {id}: {e}"))?;
+            let mut v = server.ask("/v1/chat/completions", Some(&body), &cancel).await.map_err(|e| anyhow!("{model}, {id}: {e}"))?;
+            let mut first_tokens = Value::Null;
+            if retry && decode::reached_cap(&v) && body.get("repetition_penalty").is_none() {
+                first_tokens = v.pointer("/usage/completion_tokens").cloned().unwrap_or(Value::Null);
+                let mut again = body.clone();
+                again["repetition_penalty"] = json!(decode::RETRY_REPETITION_PENALTY);
+                v = server.ask("/v1/chat/completions", Some(&again), &cancel).await.map_err(|e| anyhow!("{model}, {id} (retry): {e}"))?;
+            }
             let text = v.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or("");
-            let row = json!({"id": id, "model": model, "text": answer(text), "tokens": v.pointer("/usage/completion_tokens"), "seconds": start.elapsed().as_secs_f64() / at_once as f64});
+            let mut row = json!({
+                "id": id, "model": model, "text": answer(text), "tokens": v.pointer("/usage/completion_tokens"),
+                "finish": v.pointer("/choices/0/finish_reason"), "seconds": start.elapsed().as_secs_f64() / at_once as f64,
+            });
+            if !first_tokens.is_null() {
+                row["retried"] = json!(true);
+                row["first_tokens"] = first_tokens;
+            }
             let mut s = sink.lock().unwrap();
             writeln!(s.out, "{row}")?;
             s.done += 1;
@@ -276,6 +311,7 @@ async fn answer_all(server: &Arc<Server>, at_once: usize, work: Vec<(String, Str
 mod tests {
     use super::*;
     use axum::extract::State;
+    use std::collections::HashMap;
     use axum::http::StatusCode;
     use axum::routing::{get, post};
     use axum::{Json, Router};
@@ -376,6 +412,44 @@ mod tests {
         let run1 = "/runs/1/adapter".to_string();
         assert_eq!((f.loaded.as_slice(), f.unloaded.as_slice()), (&[run1.clone(), run1][..], &["run-1".to_string(), "run-1".to_string()][..]));
         assert_eq!(f.asked[0]["chat_template_kwargs"]["enable_thinking"], false);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Answers at the cap while a request has no repetition penalty, for prompts that say "loop".
+    async fn looping(State(f): State<Shared>, Json(b): Json<Value>) -> Json<Value> {
+        f.lock().unwrap().asked.push(b.clone());
+        let looped = b["messages"][0]["content"] == "loop" && b.get("repetition_penalty").is_none();
+        let (text, finish) = if looped { ("{\"a\":\"a a a", "length") } else { ("{\"a\":1}", "stop") };
+        Json(json!({"choices": [{"message": {"content": text}, "finish_reason": finish}], "usage": {"completion_tokens": b["max_tokens"]}}))
+    }
+
+    #[tokio::test]
+    async fn production_policy_caps_each_task_and_asks_once_more_at_the_cap() {
+        let dir = std::env::temp_dir().join(format!("forge-infer-policy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = |id: &str, c: &str| json!({"id": id, "messages": [{"role": "user", "content": c}]}).to_string() + "\n";
+        std::fs::write(dir.join("prompts.jsonl"), p("C02-00001:default", "loop") + &p("C11-00002:default", "x") + &p("C02-00003:default", "x")).unwrap();
+        let eval = json!({"policy": "production", "max_new_tokens": null, "generation": null, "models": [{"name": "base", "adapter": null}]});
+        std::fs::write(dir.join("eval.json"), eval.to_string()).unwrap();
+        let f = Shared::default();
+        let app = Router::new()
+            .route("/v1/models", get(|| async { Json(json!({"data": [{"id": "qwen", "root": "/models/qwen"}]})) }))
+            .route("/v1/chat/completions", post(looping))
+            .with_state(f.clone());
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let cfg = InferenceCfg { base_url, base_model: "qwen".into(), concurrency: 2, ..Default::default() };
+        run(&cfg, None, &dir, Arc::default(), || ()).await.unwrap();
+        let rows: HashMap<String, Value> = lines(&dir.join("predictions.jsonl")).into_iter().map(|r| (r["id"].as_str().unwrap().to_string(), r)).collect();
+        let looped = &rows["C02-00001:default"];
+        assert_eq!((looped["retried"].clone(), looped["first_tokens"].clone(), looped["finish"].clone(), looped["text"].clone()), (json!(true), json!(6144), json!("stop"), json!("{\"a\":1}")));
+        assert!(rows["C11-00002:default"].get("retried").is_none() && rows["C02-00003:default"].get("retried").is_none());
+        let f = f.lock().unwrap();
+        assert_eq!(f.asked.len(), 4);
+        let caps: Vec<(String, Value, Value)> = f.asked.iter().map(|b| (b["messages"][0]["content"].as_str().unwrap().to_string(), b["max_tokens"].clone(), b.get("repetition_penalty").cloned().unwrap_or(Value::Null))).collect();
+        assert!(caps.contains(&("loop".into(), json!(6144), Value::Null)) && caps.contains(&("loop".into(), json!(6144), json!(decode::RETRY_REPETITION_PENALTY))));
+        assert!(caps.contains(&("x".into(), json!(2048), Value::Null)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

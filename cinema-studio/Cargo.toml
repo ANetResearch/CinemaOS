@@ -1,0 +1,21 @@
+[package]
+name = "cinema-studio"
+description = "Produces a short film from a brief: Cinema-9B plans it, the media service of the inference platform shoots it, FFmpeg cuts it"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish = false
+
+[[bin]]
+name = "cinema-studio"
+path = "src/main.rs"
+
+[dependencies]
+cinema-ir = { path = "../cinema-ir" }
+anyhow = "1"
+tokio = { version = "1", features = ["full"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+clap = { version = "4", features = ["derive"] }
+sha2 = "0.10"
+base64 = "0.22"
