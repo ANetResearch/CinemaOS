@@ -221,6 +221,7 @@ sphinx-build -b html docs docs/_build/html
 | [制作工具](docs/topics/studio.rst) | 从简报到成片：剧本、分镜、参考图、片段与制作记录 |
 | [Cinema Forge](docs/topics/forge.rst) | 控制台、接口、数据、训练、评测与模型试用 |
 | [V0.2](docs/topics/v02-record.rst) 与 [V0.1](docs/topics/v01-record.rst) 训练记录 | 数据、配置、评测与已知局限 |
+| [V0.3 训练数据](docs/topics/v03-data.rst) | 下一版本数据的来源、筛选、撰写与构成 |
 | [设计原文](docs/proposal/index.rst) | CinemaOS 与 Cinema-9B 的原始设计文档 |
 
 ## 路线图

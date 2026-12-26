@@ -87,6 +87,9 @@ enum Cmd {
         /// Name of the new dataset.
         #[arg(long)]
         name: String,
+        /// File of sample ids (one per line) to leave out.
+        #[arg(long)]
+        exclude: Option<PathBuf>,
     },
 }
 
@@ -175,7 +178,11 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&stats["build"])?);
             Ok(())
         }
-        Cmd::Merge { from, name } => {
+        Cmd::Merge { from, name, exclude } => {
+            let excluded: std::collections::HashSet<String> = match &exclude {
+                Some(f) => std::fs::read_to_string(f)?.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect(),
+                None => Default::default(),
+            };
             let conn = db::open(&cfg.data_dir.join("forge.sqlite"))?;
             let id = format!("ds-{}-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S"), &hex::encode(Sha256::digest(name.as_bytes()))[..4]);
             let to = cfg.dir("datasets").join(&id);
@@ -185,10 +192,14 @@ async fn main() -> Result<()> {
             let mut sources = vec![];
             for f in &from {
                 let src = db::dataset(&conn, f)?.ok_or_else(|| anyhow!("dataset {f} not found"))?;
-                let (mut kept, mut dup) = (0u64, 0u64);
+                let (mut kept, mut dup, mut left_out) = (0u64, 0u64, 0u64);
                 for line in std::fs::read_to_string(std::path::Path::new(&src.dir).join("samples.jsonl"))?.lines() {
                     let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
                     let sid = v["id"].as_str().unwrap_or("").to_string();
+                    if excluded.contains(&sid) {
+                        left_out += 1;
+                        continue;
+                    }
                     if !seen.insert(sid) {
                         dup += 1;
                         continue;
@@ -197,7 +208,7 @@ async fn main() -> Result<()> {
                     writeln!(out, "{line}")?;
                     kept += 1;
                 }
-                sources.push(serde_json::json!({"dataset": f, "name": src.name, "samples": kept, "duplicates": dup}));
+                sources.push(serde_json::json!({"dataset": f, "name": src.name, "samples": kept, "duplicates": dup, "excluded": left_out}));
             }
             drop(out);
             std::fs::write(to.join("params.json"), serde_json::to_vec_pretty(&serde_json::json!({"name": name, "merged_from": sources}))?)?;

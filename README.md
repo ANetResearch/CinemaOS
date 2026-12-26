@@ -221,6 +221,7 @@ sphinx-build -b html docs docs/_build/html
 | [Production tool](docs/topics/studio.rst) | From brief to film: script, storyboard, reference pictures, clips and the production record |
 | [Cinema Forge](docs/topics/forge.rst) | Console, API, data, training, evaluation and model testing |
 | [V0.2](docs/topics/v02-record.rst) and [V0.1](docs/topics/v01-record.rst) training records | Data, configuration, evaluation and known limits |
+| [V0.3 training data](docs/topics/v03-data.rst) | Sources, screening, authoring and composition of the next version's data |
 | [Proposals](docs/proposal/index.rst) | The original CinemaOS and Cinema-9B design documents |
 
 ## Roadmap

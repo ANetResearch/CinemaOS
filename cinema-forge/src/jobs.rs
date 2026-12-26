@@ -196,6 +196,10 @@ pub struct EvalParams {
     /// "fixed" asks once with `max_new_tokens` for every prompt, as the local backend always does.
     #[serde(default)]
     pub policy: Option<String>,
+    /// Reuse the exact prompts of an earlier evaluation (its id) instead of selecting them from
+    /// the dataset, so results stay comparable when a dataset gains held-out samples.
+    #[serde(default)]
+    pub prompts_from: Option<String>,
 }
 fn d_per_task() -> usize { 24 }
 fn d_new_tokens() -> usize { 12288 }
@@ -289,6 +293,12 @@ pub fn start_eval(ctx: Arc<Ctx>, mut p: EvalParams) -> Result<String> {
     for v in &picked {
         f.push_str(&json!({"id": v["id"], "messages": [v["messages"][0], v["messages"][1]]}).to_string());
         f.push('\n');
+    }
+    if let Some(src) = &p.prompts_from {
+        if !src.starts_with("eval-") || src.contains('/') || src.contains("..") {
+            return Err(anyhow!("prompts_from must be an evaluation id"));
+        }
+        f = std::fs::read_to_string(ctx.cfg.dir("evals").join(src).join("prompts.jsonl")).map_err(|e| anyhow!("prompts_from {src}: {e}"))?;
     }
     std::fs::write(out.join("prompts.jsonl"), f)?;
     let mut models = vec![];
