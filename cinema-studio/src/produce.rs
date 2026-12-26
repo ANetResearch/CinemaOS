@@ -141,8 +141,22 @@ fn picture_kind(b: &[u8]) -> (&'static str, &'static str) {
     }
 }
 
-/// The characters a shot shows: speakers of its lines, and characters whose name, id or role (the
-/// first clause of the description, when short) its action or framing mentions.
+/// The names a storyboard may use for a character: the full name and, for a Chinese name of three
+/// or four characters, the given name without the one-character surname ("陆小满" → "小满").
+fn name_forms(name: &str) -> Vec<String> {
+    let n = name.chars().count();
+    let mut forms = vec![];
+    if n > 0 {
+        forms.push(name.to_string());
+    }
+    if (3..=4).contains(&n) && name.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+        forms.push(name.chars().skip(1).collect());
+    }
+    forms
+}
+
+/// The characters a shot shows: speakers of its lines, and characters whose name (full or given),
+/// id or role (the first clause of the description, when short) its action or framing mentions.
 fn present(shot: &Value, chars: &[Value]) -> Vec<usize> {
     let text = ["subject_action", "start_state", "end_state"].iter().map(|k| s(shot, k)).collect::<Vec<_>>().join(" ");
     let speakers: Vec<&str> = shot["dialogue"].as_array().into_iter().flatten().filter_map(|d| d["speaker"].as_str()).collect();
@@ -150,10 +164,10 @@ fn present(shot: &Value, chars: &[Value]) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter(|(_, c)| {
-            let (id, name) = (s(c, "id"), s(c, "name"));
+            let id = s(c, "id");
             let role = s(c, "description").split(['，', ',', '。', '；']).next().unwrap_or("").trim();
             speakers.contains(&id)
-                || (!name.is_empty() && text.contains(name))
+                || name_forms(s(c, "name")).iter().any(|f| text.contains(f.as_str()))
                 || (id.chars().count() >= 2 && text.contains(id))
                 || (!role.is_empty() && role.chars().count() <= 8 && text.contains(role))
         })
@@ -465,6 +479,9 @@ impl Studio {
             .filter_map(|p| read_json(&self.dir.join("assets").join(format!("{}.json", p.stem))))
             .map(|r| json!({"id": r["id"], "kind": r["kind"], "prompt": r["c01"]["output"]["prompt"], "c01": llm(&r["c01"]), "image": r["image"]}))
             .collect();
+        // Review notes written into an earlier record stay with their clip.
+        let earlier = read_json(&self.dir.join("record.json")).unwrap_or(Value::Null);
+        let noted: HashMap<&str, &Value> = earlier["shots"].as_array().into_iter().flatten().filter_map(|x| Some((x["stem"].as_str()?, &x["issues"]))).collect();
         let shots: Vec<Value> = keys
             .iter()
             .filter_map(|k| read_json(&self.dir.join("shots").join(format!("{k}.json"))))
@@ -477,7 +494,8 @@ impl Studio {
                     })).collect::<Vec<_>>(),
                     "references": r["references"], "c01": llm(&r["c01"]),
                     "prompt_file": format!("shots/{k}.prompt.txt"), "prompt_chars": s(&r, "prompt").chars().count(),
-                    "video": r["video"], "review_frames": (1..=3).map(|j| format!("review/{k}-{j}.jpg")).collect::<Vec<_>>(), "issues": [],
+                    "video": r["video"], "review_frames": (1..=3).map(|j| format!("review/{k}-{j}.jpg")).collect::<Vec<_>>(),
+                    "issues": noted.get(k).map_or(json!([]), |v| (*v).clone()),
                 })
             })
             .collect();
@@ -485,6 +503,7 @@ impl Studio {
             "title": script["output"]["title"], "logline": script["output"]["logline"], "brief": brief,
             "script": llm(script), "storyboards": boards.iter().map(|(sc, b)| json!({"scene_id": sc["scene_id"], "shots": b["output"]["shots"].as_array().map_or(0, Vec::len), "c01": llm(b)})).collect::<Vec<_>>(),
             "pictures": pictures, "shots": shots, "film": film,
+            "production_issues": earlier.get("production_issues").cloned().unwrap_or(json!([])), "review": earlier["review"],
         });
         write_json(&self.dir.join("record.json"), &rec)
     }
@@ -641,6 +660,11 @@ mod tests {
         assert_eq!(present(&shot, &chars), vec![0, 1]);
         let insert = json!({"subject_action": "怀表的秒针跳动。", "dialogue": []});
         assert!(present(&insert, &chars).is_empty());
+        // The storyboard calls 陆小满 by her given name.
+        let given = vec![json!({"id": "lu_xiaoman", "name": "陆小满", "description": "三十二岁，齐耳短发。"})];
+        assert_eq!(present(&json!({"subject_action": "小满拉开抽屉。"}), &given), vec![0]);
+        assert_eq!(name_forms("小禾"), vec!["小禾".to_string()]);
+        assert_eq!(name_forms("Ann"), vec!["Ann".to_string()]);
     }
 
     #[test]
