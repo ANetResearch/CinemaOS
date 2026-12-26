@@ -214,10 +214,15 @@ impl Studio {
             std::fs::create_dir_all(self.dir.join(d))?;
         }
 
-        // 1. Script.
-        let c02_in = json!({"idea": brief["idea"], "format": format, "duration_sec": total, "aspect_ratio": aspect, "constraints": brief["constraints"]});
-        let script = step(&self.dir.join(format!("script-{}.json", digest(&c02_in))), || self.text.ask("C02", &c02_in, &self.reg)).await?;
-        self.note("C02 script", &script);
+        // 1. Script: the brief's own script (C02 output format) when it has one, else C02.
+        let script = if brief["script"].is_object() {
+            json!({"output": brief["script"], "task": "C02", "source": "brief"})
+        } else {
+            let c02_in = json!({"idea": brief["idea"], "format": format, "duration_sec": total, "aspect_ratio": aspect, "constraints": brief["constraints"]});
+            let script = step(&self.dir.join(format!("script-{}.json", digest(&c02_in))), || self.text.ask("C02", &c02_in, &self.reg)).await?;
+            self.note("C02 script", &script);
+            script
+        };
         let sc = &script["output"];
         let title = s(sc, "title");
         let chars = sc["characters"].as_array().cloned().unwrap_or_default();

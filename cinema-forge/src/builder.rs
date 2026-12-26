@@ -402,7 +402,8 @@ fn sample(spec: &Spec, level: &str, input: &Value, output: &Value, meta: Value) 
 }
 
 struct Gen<'a> {
-    t: &'a Teacher,
+    /// None for offline demonstrations (answers written outside the console).
+    t: Option<&'a Teacher>,
     tpl: &'a Templates,
     reg: &'a Registry,
     effort: &'a str,
@@ -423,14 +424,22 @@ fn squash(s: &str) -> String {
 }
 
 impl<'a> Gen<'a> {
+    fn teacher(&self) -> Result<&'a Teacher> {
+        self.t.ok_or_else(|| anyhow!("teacher is not configured"))
+    }
+
+    fn author(&self) -> String {
+        self.t.map(|t| t.model().to_string()).unwrap_or_else(|| "offline".into())
+    }
+
     async fn ask(&self, h3: bool, prompt: &str) -> Result<Value> {
-        self.t.chat_json(&self.tpl.system_for(h3), prompt, self.effort, self.max_tokens).await
+        self.teacher()?.chat_json(&self.tpl.system_for(h3), prompt, self.effort, self.max_tokens).await
     }
 
     /// Auxiliary calls (reverse construction, consistency judge) at a lighter effort.
     async fn ask_aux(&self, prompt: &str) -> Result<Value> {
         let eff = if self.effort == "high" || self.effort == "xhigh" { "medium" } else { self.effort };
-        self.t.chat_json(&self.tpl.system, prompt, eff, self.max_tokens).await
+        self.teacher()?.chat_json(&self.tpl.system, prompt, eff, self.max_tokens).await
     }
 
     /// Validate `check(v)`; on failure ask the teacher once to repair `v`.
@@ -547,7 +556,7 @@ impl<'a> Gen<'a> {
         let req = v["request"].clone();
         let out = v["output"].clone();
         let rendered = if h3 { cinema_ir::h3::render(&out).ok() } else { None };
-        let base_meta = json!({"family": fam.family, "mode": mode, "repaired": repaired, "warnings": rep.warnings, "teacher": self.t.model(), "rendered": rendered});
+        let base_meta = json!({"family": fam.family, "mode": mode, "repaired": repaired, "warnings": rep.warnings, "teacher": self.author(), "rendered": rendered});
         let brief_input = mk_input(&req, "request_text", &req["brief"], "brief");
         sh.write_sample(&sample(spec, "brief", &brief_input, &out, base_meta.clone()));
         sh.bump(&spec.generator, "samples", 1);
@@ -624,7 +633,7 @@ impl<'a> Gen<'a> {
         if repaired {
             sh.bump(&spec.generator, "repaired", 1);
         }
-        let meta = json!({"repaired": repaired, "warnings": rep.warnings, "teacher": self.t.model(), "extra": spec.extra});
+        let meta = json!({"repaired": repaired, "warnings": rep.warnings, "teacher": self.author(), "extra": spec.extra});
         sh.write_sample(&sample(spec, "default", &v["input"], &v["output"], meta));
         sh.bump(&spec.generator, "samples", 1);
         Ok(())
@@ -669,7 +678,7 @@ impl<'a> Gen<'a> {
             sh.bump(&spec.generator, "repaired", 1);
         }
         let resolved = resolve_selection(&v["selection"], &v["need"], self.reg);
-        let meta = json!({"repaired": repaired, "warnings": rep.warnings, "teacher": self.t.model(), "extra": spec.extra, "resolved": resolved});
+        let meta = json!({"repaired": repaired, "warnings": rep.warnings, "teacher": self.author(), "extra": spec.extra, "resolved": resolved});
         sh.write_sample(&sample(spec, "default", &mk_input(&v), &v["selection"], meta));
         sh.bump(&spec.generator, "samples", 1);
         Ok(())
@@ -713,7 +722,7 @@ impl<'a> Gen<'a> {
             sh.bump(&spec.generator, "repaired", 1);
         }
         let resolved = resolve_plan(&v["plan"], self.reg);
-        let meta = json!({"repaired": repaired, "warnings": rep.warnings, "teacher": self.t.model(), "extra": spec.extra, "resolved": resolved});
+        let meta = json!({"repaired": repaired, "warnings": rep.warnings, "teacher": self.author(), "extra": spec.extra, "resolved": resolved});
         sh.write_sample(&sample(spec, "default", &mk_input(&v), &v["plan"], meta));
         sh.bump(&spec.generator, "samples", 1);
         Ok(())
@@ -807,11 +816,50 @@ impl<'a> Gen<'a> {
     /// C01_real: a real professional H3 prompt is the demonstration; the teacher assesses it,
     /// restores the request and writes three user levels, then the consistency judge runs.
     async fn real(&self, spec: &Spec, sh: &Shared) -> Result<()> {
+        let content = self.task_content(spec)?;
+        let t = self.teacher()?;
+        let v = t.chat_content_json(&self.tpl.system, content, self.effort, self.max_tokens).await?;
+        self.real_finish(spec, sh, v, &t.model(), None).await
+    }
+
+    /// The task a real-prompt spec poses: the filled template, with the reference images
+    /// attached when they are available.
+    fn task_content(&self, spec: &Spec) -> Result<Value> {
+        let x = &spec.extra;
+        let prompt = x["prompt"].as_str().unwrap_or("").trim().to_string();
+        Ok(match spec.generator.as_str() {
+            "C01_real" => {
+                let lines = cinema_ir::validate::h3_text_lines(&prompt);
+                self.real_common(x, "C01_real.md", &[("PROMPT", prompt), ("LINES", numbered(&lines))])?.0
+            }
+            "C01_user" => {
+                let ex = x["exemplars"].as_array().cloned().unwrap_or_default();
+                let exs = |i: usize| ex.get(i).and_then(Value::as_str).unwrap_or("（未提供）").to_string();
+                self.real_common(x, "C01_user.md", &[("USER_TEXT", prompt), ("EXEMPLAR_1", exs(0)), ("EXEMPLAR_2", exs(1))])?.0
+            }
+            g => return Err(anyhow!("generator {g} has no task text")),
+        })
+    }
+
+    /// Mode, aspect ratio, duration and reference counts of a real-prompt spec.
+    fn real_facts(x: &Value) -> (String, String, f64, usize, usize) {
+        (
+            x["mode"].as_str().unwrap_or("ref2va").to_string(),
+            x["aspect"].as_str().unwrap_or("16:9").to_string(),
+            x["duration"].as_f64().unwrap_or(10.0),
+            x["images"].as_array().map(Vec::len).unwrap_or(0),
+            x["audio"].as_array().map(Vec::len).unwrap_or(0),
+        )
+    }
+
+    /// Checks and sample writing for a C01_real answer. `offline` carries the consistency
+    /// verdicts written with an offline answer (absent: every level kept); with None the
+    /// teacher judges.
+    async fn real_finish(&self, spec: &Spec, sh: &Shared, v: Value, author: &str, offline: Option<HashMap<String, Value>>) -> Result<()> {
         let x = &spec.extra;
         let prompt = x["prompt"].as_str().unwrap_or("").trim().to_string();
         let lines = cinema_ir::validate::h3_text_lines(&prompt);
-        let (content, mode, aspect, dur, n_pic, n_aud) = self.real_common(x, "C01_real.md", &[("PROMPT", prompt.clone()), ("LINES", numbered(&lines))])?;
-        let v = self.t.chat_content_json(&self.tpl.system, content, self.effort, self.max_tokens).await?;
+        let (mode, aspect, dur, n_pic, n_aud) = Self::real_facts(x);
         let a = v["assessment"].clone();
         let score = a["score"].as_f64().unwrap_or(0.0);
         if a["keep"].as_bool() != Some(true) || score < 4.0 {
@@ -842,7 +890,7 @@ impl<'a> Gen<'a> {
             sh.write_reject(&json!({"id": spec.id, "generator": spec.generator, "stage": "validate", "report": rep}));
             return Ok(());
         }
-        let base_meta = json!({"family": "minimax-h3", "mode": mode, "source": "panel", "capture_id": x["capture_id"], "instance": x["instance"], "assessment": a, "warnings": rep.warnings, "teacher": self.t.model(), "rendered": prompt});
+        let base_meta = json!({"family": "minimax-h3", "mode": mode, "source": "panel", "capture_id": x["capture_id"], "instance": x["instance"], "assessment": a, "warnings": rep.warnings, "teacher": author, "rendered": prompt});
         let variants = v["variants"].as_array().cloned().unwrap_or_default();
         if variants.is_empty() {
             sh.bump(&spec.generator, "rejected", 1);
@@ -854,10 +902,16 @@ impl<'a> Gen<'a> {
             .iter()
             .map(|vv| json!({"level": vv["level"], "user_text": vv["user_text"], "attachments": {"target": target, "references": req.get("references"), "dialogue": req.get("dialogue"), "constraints": req.get("constraints")}}))
             .collect();
-        let judge = fill(&self.tpl.get("C01_judge.md")?, &[("OUTPUT", prompt.clone()), ("VARIANTS", pretty(&json!(attach)))]);
-        let judged: HashMap<String, Value> = match self.ask_aux(&judge).await {
-            Ok(j) => j.get("results").and_then(Value::as_array).into_iter().flatten().filter_map(|r| Some((r.get("level")?.as_str()?.to_string(), r.clone()))).collect(),
-            Err(_) => HashMap::new(),
+        let is_offline = offline.is_some();
+        let judged: HashMap<String, Value> = match offline {
+            Some(j) => j,
+            None => {
+                let judge = fill(&self.tpl.get("C01_judge.md")?, &[("OUTPUT", prompt.clone()), ("VARIANTS", pretty(&json!(attach)))]);
+                match self.ask_aux(&judge).await {
+                    Ok(j) => j.get("results").and_then(Value::as_array).into_iter().flatten().filter_map(|r| Some((r.get("level")?.as_str()?.to_string(), r.clone()))).collect(),
+                    Err(_) => HashMap::new(),
+                }
+            }
         };
         // When the judge rejects every level, the cause lies in the target itself (typically a
         // contradiction with its references): the whole spec is withdrawn, the brief included.
@@ -867,7 +921,7 @@ impl<'a> Gen<'a> {
             if !matches!(level, "novice" | "creator" | "director") || text.as_str().map(str::is_empty).unwrap_or(true) {
                 continue;
             }
-            let verdict = judged.get(level).cloned().unwrap_or(Value::Null);
+            let verdict = judged.get(level).cloned().unwrap_or(if is_offline { json!({"keep": true, "by": "author"}) } else { Value::Null });
             if verdict.get("keep").and_then(Value::as_bool) != Some(true) {
                 sh.bump(&spec.generator, "variant_dropped", 1);
                 sh.write_reject(&json!({"id": spec.id, "generator": spec.generator, "stage": "judge", "level": level, "user_text": text, "verdict": verdict}));
@@ -894,13 +948,17 @@ impl<'a> Gen<'a> {
     /// C01_user: a real user prompt (any proficiency) is the input; the teacher writes the
     /// professional six-section prompt, which must pass the validator (one repair pass).
     async fn user(&self, spec: &Spec, sh: &Shared) -> Result<()> {
+        let content = self.task_content(spec)?;
+        let t = self.teacher()?;
+        let v = t.chat_content_json(&self.tpl.system, content, self.effort, self.max_tokens).await?;
+        self.user_finish(spec, sh, v, &t.model(), false).await
+    }
+
+    /// Checks and sample writing for a C01_user answer; offline answers get no repair pass.
+    async fn user_finish(&self, spec: &Spec, sh: &Shared, mut v: Value, author: &str, offline: bool) -> Result<()> {
         let x = &spec.extra;
         let user_text = x["prompt"].as_str().unwrap_or("").trim().to_string();
-        let ex = x["exemplars"].as_array().cloned().unwrap_or_default();
-        let exs = |i: usize| ex.get(i).and_then(Value::as_str).unwrap_or("（未提供）").to_string();
-        let (content, mode, aspect, dur, n_pic, n_aud) =
-            self.real_common(x, "C01_user.md", &[("USER_TEXT", user_text.clone()), ("EXEMPLAR_1", exs(0)), ("EXEMPLAR_2", exs(1))])?;
-        let mut v = self.t.chat_content_json(&self.tpl.system, content, self.effort, self.max_tokens).await?;
+        let (mode, aspect, dur, n_pic, n_aud) = Self::real_facts(x);
         let a = v["assessment"].clone();
         if a["usable"].as_bool() != Some(true) {
             sh.bump(&spec.generator, "assess_dropped", 1);
@@ -925,7 +983,12 @@ impl<'a> Gen<'a> {
         let reg = self.reg;
         let ut = json!(user_text);
         let check = |w: &Value| validate("C01", &Self::real_input(&w["request"], &card, &mode, &level, &ut), &w["output"], reg);
-        let (w, rep, repaired) = self.validated(false, v, check).await?;
+        let (w, rep, repaired) = if offline {
+            let rep = check(&v);
+            (v, rep, false)
+        } else {
+            self.validated(false, v, check).await?
+        };
         if !rep.ok {
             sh.bump(&spec.generator, "rejected", 1);
             sh.write_reject(&json!({"id": spec.id, "generator": spec.generator, "stage": "validate", "report": rep}));
@@ -935,7 +998,7 @@ impl<'a> Gen<'a> {
             sh.bump(&spec.generator, "repaired", 1);
         }
         let input = Self::real_input(&w["request"], &card, &mode, &level, &ut);
-        let meta = json!({"family": "minimax-h3", "mode": mode, "source": "panel_user", "capture_id": x["capture_id"], "instance": x["instance"], "assessment": a, "repaired": repaired, "warnings": rep.warnings, "teacher": self.t.model(), "rendered": w["output"]["prompt"]});
+        let meta = json!({"family": "minimax-h3", "mode": mode, "source": "panel_user", "capture_id": x["capture_id"], "instance": x["instance"], "assessment": a, "repaired": repaired, "warnings": rep.warnings, "teacher": author, "rendered": w["output"]["prompt"]});
         sh.write_sample(&sample(spec, &level, &input, &w["output"], meta));
         sh.bump(&spec.generator, "samples", 1);
         Ok(())
@@ -1045,7 +1108,7 @@ pub async fn run(ctx: Arc<Ctx>, job_id: String, ds_id: String, p: BuildParams, c
             let max_tokens = p.max_tokens;
             let data = ctx.cfg.data_dir.clone();
             set.spawn(async move {
-                let g = Gen { t: &teacher, tpl: &tpl, reg: &reg, effort: &eff, max_tokens, data: &data };
+                let g = Gen { t: Some(&teacher), tpl: &tpl, reg: &reg, effort: &eff, max_tokens, data: &data };
                 let res = match spec.generator.as_str() {
                     "C01_h3" | "C01_generic" => g.c01(&spec, &sh).await,
                     "C01_real" => g.real(&spec, &sh).await,
@@ -1086,6 +1149,85 @@ pub async fn run(ctx: Arc<Ctx>, job_id: String, ds_id: String, p: BuildParams, c
         return Err(anyhow!("cancelled"));
     }
     let stats = summarize(&dir)?;
+    Ok(stats)
+}
+
+/// Real-prompt specs from a spec list (the format `plan_real_specs` reads), all of them.
+pub fn load_real_specs(path: &Path) -> Result<Vec<Spec>> {
+    let mut out = vec![];
+    for line in std::fs::read_to_string(path)?.lines().filter(|l| !l.trim().is_empty()) {
+        let v: Value = serde_json::from_str(line)?;
+        let (Some(g), Some(id)) = (v["generator"].as_str(), v["id"].as_str()) else { continue };
+        if !is_real_generator(g) {
+            continue;
+        }
+        out.push(Spec {
+            split: if v["split"] == "eval" { "eval".into() } else { "train".into() },
+            id: id.to_string(),
+            generator: g.to_string(),
+            task: "C01".into(),
+            seed: json!({}),
+            extra: v["extra"].clone(),
+        });
+    }
+    Ok(out)
+}
+
+/// Write the task text of each real-prompt spec to `<out>/<id>.md`, exactly as the teacher
+/// would receive it (reference images are not part of the text).
+pub fn render_tasks(reg: &Registry, repo: &Path, data: &Path, specs: &[Spec], out: &Path) -> Result<usize> {
+    let tpl = Templates::load(repo, data)?;
+    let g = Gen { t: None, tpl: &tpl, reg, effort: "high", max_tokens: 0, data };
+    std::fs::create_dir_all(out)?;
+    let mut n = 0;
+    for s in specs {
+        let content = g.task_content(s)?;
+        let text = content.as_array().and_then(|a| a.first()).and_then(|p| p["text"].as_str()).unwrap_or("").to_string();
+        std::fs::write(out.join(format!("{}.md", s.id)), text)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Offline demonstrations: answers written outside the console, one JSON object per line
+/// ({"id": spec id, "answer": {...}, "judge": [{"level", "keep", "reason"}]?}), pass through
+/// the same checks as teacher answers and are written to `dir` as a dataset directory.
+pub async fn import_answers(reg: &Registry, repo: &Path, data: &Path, specs: &[Spec], answers: &Path, dir: &Path, author: &str) -> Result<Value> {
+    let tpl = Templates::load(repo, data)?;
+    let g = Gen { t: None, tpl: &tpl, reg, effort: "high", max_tokens: 0, data };
+    std::fs::create_dir_all(dir)?;
+    let open = |n: &str| std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(dir.join(n));
+    let sh = Shared { out: Mutex::new(open("samples.jsonl")?), rejects: Mutex::new(open("rejects.jsonl")?), done: Mutex::new(open("done.txt")?), stats: Mutex::new(BTreeMap::new()) };
+    let mut by_id: HashMap<String, Value> = HashMap::new();
+    for line in std::fs::read_to_string(answers)?.lines().filter(|l| !l.trim().is_empty()) {
+        let v: Value = serde_json::from_str(line).map_err(|e| anyhow!("answers: {e}"))?;
+        if let Some(id) = v["id"].as_str() {
+            by_id.insert(id.to_string(), v);
+        }
+    }
+    for s in specs {
+        let Some(a) = by_id.get(&s.id) else { continue };
+        let ans = a["answer"].clone();
+        let res = match s.generator.as_str() {
+            "C01_real" => {
+                let judged: HashMap<String, Value> = a["judge"].as_array().into_iter().flatten().filter_map(|r| Some((r.get("level")?.as_str()?.to_string(), r.clone()))).collect();
+                g.real_finish(s, &sh, ans, author, Some(judged)).await
+            }
+            "C01_user" => g.user_finish(s, &sh, ans, author, true).await,
+            _ => continue,
+        };
+        match res {
+            Ok(()) => sh.bump(&s.generator, "specs_done", 1),
+            Err(e) => {
+                sh.bump(&s.generator, "errors", 1);
+                sh.write_reject(&json!({"id": s.id, "generator": s.generator, "stage": "answer", "error": e.to_string()}));
+            }
+        }
+        sh.mark_done(&s.id);
+    }
+    save_stats(dir, &sh);
+    let mut stats = summarize(dir)?;
+    stats["build"] = json!(*sh.stats.lock().unwrap());
     Ok(stats)
 }
 

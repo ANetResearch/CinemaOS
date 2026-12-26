@@ -53,6 +53,32 @@ enum Cmd {
         #[arg(long = "drop-c01-family")]
         drop_c01_family: Vec<String>,
     },
+    /// Write the task text of each real-prompt spec (C01_real, C01_user) to <out>/<id>.md.
+    Tasks {
+        /// Spec list (JSON lines, as private/capture/real_specs.jsonl).
+        #[arg(long)]
+        specs: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Check offline demonstrations against their specs and, unless --check, register them as a
+    /// new dataset.
+    Import {
+        #[arg(long)]
+        specs: PathBuf,
+        /// Answers, one JSON object per line: {"id", "answer", "judge"?}.
+        #[arg(long)]
+        answers: PathBuf,
+        /// Name of the new dataset (ignored with --check).
+        #[arg(long, default_value = "offline")]
+        name: String,
+        /// Who wrote the answers (recorded in each sample's meta.teacher).
+        #[arg(long, default_value = "claude-opus (offline demonstrations)")]
+        author: String,
+        /// Only check: print each rejected answer and the counts, register nothing.
+        #[arg(long)]
+        check: bool,
+    },
     /// Concatenate datasets (train and eval splits kept) into a new registered dataset.
     Merge {
         /// Source dataset ids (repeatable).
@@ -112,6 +138,41 @@ async fn main() -> Result<()> {
             )?;
             println!("{id}");
             println!("{}", serde_json::to_string_pretty(&stats["migrate"])?);
+            Ok(())
+        }
+        Cmd::Tasks { specs, out } => {
+            let reg = state::load_registry(&cfg)?;
+            let specs = builder::load_real_specs(&specs)?;
+            let n = builder::render_tasks(&reg, &cfg.repo_dir, &cfg.data_dir, &specs, &out)?;
+            println!("{n} task texts written to {}", out.display());
+            Ok(())
+        }
+        Cmd::Import { specs, answers, name, author, check } => {
+            let reg = state::load_registry(&cfg)?;
+            let specs = builder::load_real_specs(&specs)?;
+            if check {
+                let dir = std::env::temp_dir().join(format!("forge-check-{}", std::process::id()));
+                let stats = builder::import_answers(&reg, &cfg.repo_dir, &cfg.data_dir, &specs, &answers, &dir, &author).await?;
+                for line in std::fs::read_to_string(dir.join("rejects.jsonl")).unwrap_or_default().lines() {
+                    let v: serde_json::Value = serde_json::from_str(line)?;
+                    let why = v.get("report").map(|r| r["errors"].clone()).or_else(|| v.get("error").cloned()).or_else(|| v.get("assessment").cloned()).or_else(|| v.get("verdict").cloned()).unwrap_or_default();
+                    println!("REJECT {} {} {}{}", v["id"].as_str().unwrap_or("?"), v["stage"].as_str().unwrap_or("?"), v["level"].as_str().map(|l| format!("[{l}] ")).unwrap_or_default(), why);
+                }
+                println!("{}", serde_json::to_string(&stats["build"])?);
+                let _ = std::fs::remove_dir_all(&dir);
+                return Ok(());
+            }
+            let conn = db::open(&cfg.data_dir.join("forge.sqlite"))?;
+            let id = format!("ds-{}-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S"), &hex::encode(Sha256::digest(name.as_bytes()))[..4]);
+            let to = cfg.dir("datasets").join(&id);
+            let stats = builder::import_answers(&reg, &cfg.repo_dir, &cfg.data_dir, &specs, &answers, &to, &author).await?;
+            std::fs::write(to.join("params.json"), serde_json::to_vec_pretty(&serde_json::json!({"name": name, "offline": {"specs": specs.len(), "author": author}}))?)?;
+            db::upsert_dataset(
+                &conn,
+                &db::Dataset { id: id.clone(), name, created: db::now(), job_id: None, status: "ready".into(), stats: stats.clone(), dir: to.display().to_string() },
+            )?;
+            println!("{id}");
+            println!("{}", serde_json::to_string_pretty(&stats["build"])?);
             Ok(())
         }
         Cmd::Merge { from, name } => {
